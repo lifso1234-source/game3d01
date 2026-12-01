@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Canvas } from '@react-three/fiber';
 import { Physics, RigidBody } from '@react-three/rapier';
 import { Grid } from '@react-three/drei';
@@ -7,6 +7,7 @@ import { Bullet } from './entities/Bullet';
 import { DynamicProp } from './entities/DynamicProp';
 import { MazeArena } from './entities/MazeArena';
 import { SpawnMenu } from './ui/SpawnMenu';
+import { MobileControls, type MobileInputState } from './ui/MobileControls';
 import { useSpawnedObjects } from './hooks/useSpawnedObjects';
 
 interface BulletData {
@@ -18,6 +19,19 @@ interface BulletData {
 export function App() {
   const [bullets, setBullets] = useState<BulletData[]>([]);
   const { objects, addObject, clearObjects } = useSpawnedObjects();
+
+  const mobileInputRef = useRef<MobileInputState>({ moveX: 0, moveY: 0 });
+  const mobileActionsRef = useRef<{ jump: () => void; shoot: () => void }>({
+    jump: () => {},
+    shoot: () => {},
+  });
+
+  const registerMobileActions = useCallback(
+    (actions: { jump: () => void; shoot: () => void }) => {
+      mobileActionsRef.current = actions;
+    },
+    []
+  );
 
   const handleShoot = useCallback(
     (position: [number, number, number], velocity: [number, number, number]) => {
@@ -41,7 +55,13 @@ export function App() {
         count={objects.length}
       />
 
-      <Canvas shadows camera={{ position: [0, 8, 12], fov: 50 }}>
+      <MobileControls
+        inputRef={mobileInputRef}
+        onJump={() => mobileActionsRef.current.jump()}
+        onShoot={() => mobileActionsRef.current.shoot()}
+      />
+
+      <Canvas shadows dpr={[1, 2]} camera={{ position: [0, 8, 12], fov: 50 }}>
         <color attach="background" args={['#090d16']} />
 
         <ambientLight intensity={0.45} />
@@ -57,7 +77,6 @@ export function App() {
           shadow-camera-far={160}
         />
 
-        {/* High-density tactical floor grid across the 160x160 map */}
         <Grid
           position={[0, 0.01, 0]}
           args={[160, 160]}
@@ -72,7 +91,11 @@ export function App() {
         />
 
         <Physics>
-          <Player onShoot={handleShoot} />
+          <Player
+            onShoot={handleShoot}
+            mobileInputRef={mobileInputRef}
+            registerMobileActions={registerMobileActions}
+          />
           <MazeArena />
 
           {bullets.map((b) => (
@@ -89,7 +112,6 @@ export function App() {
             <DynamicProp key={obj.id} item={obj} />
           ))}
 
-          {/* Expanded 160x160 Ground Floor */}
           <RigidBody type="fixed" name="fixed-wall">
             <mesh receiveShadow position={[0, -0.5, 0]}>
               <boxGeometry args={[160, 1, 160]} />

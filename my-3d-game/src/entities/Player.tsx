@@ -1,7 +1,8 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, type MutableRefObject } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { RigidBody, type RapierRigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
+import type { MobileInputState } from '../ui/MobileControls';
 
 const SPEED = 9;
 const JUMP_FORCE = 8;
@@ -14,48 +15,77 @@ interface PlayerProps {
     position: [number, number, number],
     velocity: [number, number, number]
   ) => void;
+  mobileInputRef: MutableRefObject<MobileInputState>;
+  registerMobileActions: (actions: { jump: () => void; shoot: () => void }) => void;
 }
 
-export function Player({ onShoot }: PlayerProps) {
+export function Player({
+  onShoot,
+  mobileInputRef,
+  registerMobileActions,
+}: PlayerProps) {
   const bodyRef = useRef<RapierRigidBody>(null);
   const meshRef = useRef<THREE.Mesh>(null);
   const keys = useRef<Record<string, boolean>>({});
   const facingDir = useRef(new THREE.Vector3(0, 0, -1));
 
-  // True ground state + jump lock to prevent apex double-jumps
   const isGrounded = useRef(false);
   const jumpQueued = useRef(false);
 
   const yaw = useRef(0);
   const pitch = useRef(0.5);
   const cameraDistance = useRef(12);
-  const isDragging = useRef(false);
+  const lookPointerId = useRef<number | null>(null);
   const lastPointer = useRef({ x: 0, y: 0 });
+  const pinchStartDist = useRef<number | null>(null);
   const cameraTarget = useRef(new THREE.Vector3());
 
   const { gl } = useThree();
 
+  const fireBullet = useCallback(() => {
+    if (!bodyRef.current) return;
+    const pos = bodyRef.current.translation();
+    const dir = facingDir.current;
+
+    onShoot(
+      [pos.x + dir.x * 1.2, pos.y, pos.z + dir.z * 1.2],
+      [dir.x * BULLET_SPEED, 0, dir.z * BULLET_SPEED]
+    );
+  }, [onShoot]);
+
+  const queueJump = useCallback(() => {
+    jumpQueued.current = true;
+  }, []);
+
+  // Expose jump & shoot callbacks to MobileControls
+  useEffect(() => {
+    registerMobileActions({ jump: queueJump, shoot: fireBullet });
+  }, [registerMobileActions, queueJump, fireBullet]);
+
+  // 1. Multi-touch drag orbit, mouse wheel zoom, and two-finger pinch zoom
   useEffect(() => {
     const canvas = gl.domElement;
 
     const onPointerDown = (e: PointerEvent) => {
-      if (e.target !== canvas) return;
-      isDragging.current = true;
+      if (e.target !== canvas || lookPointerId.current !== null) return;
+      lookPointerId.current = e.pointerId;
       lastPointer.current = { x: e.clientX, y: e.clientY };
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      if (!isDragging.current) return;
+      if (lookPointerId.current !== e.pointerId) return;
       const dx = e.clientX - lastPointer.current.x;
       const dy = e.clientY - lastPointer.current.y;
       lastPointer.current = { x: e.clientX, y: e.clientY };
 
-      yaw.current -= dx * 0.006;
-      pitch.current = THREE.MathUtils.clamp(pitch.current + dy * 0.005, 0.12, 1.35);
+      yaw.current -= dx * 0.0065;
+      pitch.current = THREE.MathUtils.clamp(pitch.current + dy * 0.0055, 0.12, 1.35);
     };
 
-    const onPointerUp = () => {
-      isDragging.current = false;
+    const onPointerUp = (e: PointerEvent) => {
+      if (lookPointerId.current === e.pointerId) {
+        lookPointerId.current = null;
+      }
     };
 
     const onWheel = (e: WheelEvent) => {
@@ -67,44 +97,58 @@ export function Player({ onShoot }: PlayerProps) {
       );
     };
 
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        const dist = Math.hypot(
+          e.touches[0].clientX - e.touches[1].clientX,
+          e.touches[0].clientY - e.touches[1].clientY
+        );
+        if (pinchStartDist.current !== null) {
+          const delta = pinchStartDist.current - dist;
+          cameraDistance.current = THREE.MathUtils.clamp(
+            cameraDistance.current + delta * 0.04,
+            MIN_ZOOM,
+            MAX_ZOOM
+          );
+        }
+        pinchStartDist.current = dist;
+      }
+    };
+
+    const onTouchEnd = () => {
+      pinchStartDist.current = null;
+    };
+
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('wheel', onWheel, { passive: false });
+    canvas.addEventListener('touchmove', onTouchMove, { passive: true });
+    canvas.addEventListener('touchend', onTouchEnd);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
 
     return () => {
       canvas.removeEventListener('pointerdown', onPointerDown);
       canvas.removeEventListener('wheel', onWheel);
+      canvas.removeEventListener('touchmove', onTouchMove);
+      canvas.removeEventListener('touchend', onTouchEnd);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
     };
   }, [gl]);
 
+  // 2. Desktop Keyboard Controls
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       keys.current[e.code] = true;
-
-      // Queue a jump only on fresh Space press (not key-hold repeat)
-      if (e.code === 'Space' && !e.repeat) {
-        jumpQueued.current = true;
-      }
-
-      if (e.code === 'KeyE' && !e.repeat && bodyRef.current) {
-        const pos = bodyRef.current.translation();
-        const dir = facingDir.current;
-
-        onShoot(
-          [pos.x + dir.x * 1.2, pos.y, pos.z + dir.z * 1.2],
-          [dir.x * BULLET_SPEED, 0, dir.z * BULLET_SPEED]
-        );
-      }
+      if (e.code === 'Space' && !e.repeat) queueJump();
+      if (e.code === 'KeyE' && !e.repeat) fireBullet();
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
       keys.current[e.code] = false;
-      if (e.code === 'Space') {
-        jumpQueued.current = false;
-      }
+      if (e.code === 'Space') jumpQueued.current = false;
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -113,14 +157,16 @@ export function Player({ onShoot }: PlayerProps) {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [onShoot]);
+  }, [queueJump, fireBullet]);
 
   useFrame((state, delta) => {
     const body = bodyRef.current;
     if (!body) return;
 
-    let forwardInput = 0;
-    let rightInput = 0;
+    // Combine keyboard WASD and mobile analog joystick inputs
+    let forwardInput = mobileInputRef.current.moveY;
+    let rightInput = mobileInputRef.current.moveX;
+
     if (keys.current['KeyW'] || keys.current['ArrowUp']) forwardInput += 1;
     if (keys.current['KeyS'] || keys.current['ArrowDown']) forwardInput -= 1;
     if (keys.current['KeyD'] || keys.current['ArrowRight']) rightInput += 1;
@@ -131,11 +177,14 @@ export function Player({ onShoot }: PlayerProps) {
 
     const moveDir = new THREE.Vector3()
       .addScaledVector(forward, forwardInput)
-      .addScaledVector(right, rightInput)
-      .normalize();
+      .addScaledVector(right, rightInput);
 
-    if (moveDir.lengthSq() > 0) {
-      facingDir.current.copy(moveDir);
+    if (moveDir.length() > 1) {
+      moveDir.normalize();
+    }
+
+    if (moveDir.lengthSq() > 0.001) {
+      facingDir.current.copy(moveDir).normalize();
     }
 
     if (meshRef.current) {
@@ -145,7 +194,6 @@ export function Player({ onShoot }: PlayerProps) {
     const vel = body.linvel();
     let nextY = vel.y;
 
-    // Only allow jump when physically touching a floor/top surface
     if (jumpQueued.current && isGrounded.current) {
       nextY = JUMP_FORCE;
       isGrounded.current = false;
@@ -179,11 +227,10 @@ export function Player({ onShoot }: PlayerProps) {
     <RigidBody
       ref={bodyRef}
       name="player"
-      position={[-1, 2, 0]}
+      position={[0, 2, 0]}
       enabledRotations={[false, false, false]}
       onCollisionEnter={({ other, manifold }) => {
         if (other.rigidBodyObject?.name === 'bullet') return;
-        // Check contact normal so brushing side walls doesn't reset jump
         const normal = manifold.normal();
         if (Math.abs(normal.y) > 0.5) {
           isGrounded.current = true;

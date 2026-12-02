@@ -6,7 +6,7 @@ interface WeaponBarProps {
   activeWeaponId: number;
   ammoByWeapon: Record<number, number>;
   cooldownState: { until: number; duration: number };
-  onSelect: (id: number) => void;
+  onSelect: (weaponId: number) => void;
   onReload: () => void;
 }
 
@@ -18,16 +18,25 @@ export function WeaponBar({
   onSelect,
   onReload,
 }: WeaponBarProps) {
-  const [progress, setProgress] = useState(1);
+  const [isCompact, setIsCompact] = useState(
+    () => window.innerWidth <= 950 || window.innerHeight <= 520
+  );
+  const [now, setNow] = useState(() => performance.now());
 
   useEffect(() => {
-    let frameId: number;
+    const onResize = () =>
+      setIsCompact(window.innerWidth <= 950 || window.innerHeight <= 520);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    if (cooldownState.until <= performance.now()) return;
+    let frameId = 0;
     const tick = () => {
-      const remaining = cooldownState.until - performance.now();
-      if (remaining <= 0 || cooldownState.duration <= 0) {
-        setProgress(1);
-      } else {
-        setProgress(Math.max(0, 1 - remaining / cooldownState.duration));
+      const t = performance.now();
+      setNow(t);
+      if (t < cooldownState.until) {
         frameId = requestAnimationFrame(tick);
       }
     };
@@ -35,92 +44,116 @@ export function WeaponBar({
     return () => cancelAnimationFrame(frameId);
   }, [cooldownState]);
 
+  const remainingMs = Math.max(0, cooldownState.until - now);
+  const progress =
+    cooldownState.duration > 0 ? remainingMs / cooldownState.duration : 0;
+
   return (
     <div
       onPointerDown={(e) => e.stopPropagation()}
       style={{
         position: 'fixed',
-        bottom: 18,
-        left: '50%',
-        transform: 'translateX(-50%)',
-        zIndex: 20,
+        top: isCompact ? 10 : 16,
+        left: 'max(12px, env(safe-area-inset-left))',
+        zIndex: 25,
         display: 'flex',
-        gap: 8,
+        flexDirection: 'column',
+        gap: 4,
         fontFamily: 'system-ui, sans-serif',
+        touchAction: 'manipulation',
       }}
     >
-      {weapons.map((w) => {
-        const isActive = w.id === activeWeaponId;
-        const currentAmmo = ammoByWeapon[w.id] ?? w.ammo;
-        const barPct = isActive ? Math.round(progress * 100) : 100;
-
-        return (
-          <button
-            key={w.id}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onSelect(w.id);
-            }}
-            style={{
-              padding: '8px 12px',
-              background: isActive ? 'rgba(2, 132, 199, 0.92)' : 'rgba(15, 23, 42, 0.85)',
-              border: isActive ? '2px solid #38bdf8' : '1px solid #334155',
-              borderRadius: 8,
-              color: '#f8fafc',
-              cursor: 'pointer',
-              textAlign: 'left',
-              minWidth: 102,
-            }}
-          >
-            <div style={{ fontSize: '0.7rem', color: '#cbd5e1' }}>
-              [{w.id}] {w.damage} DMG · {(w.cooldown / 1000).toFixed(2)}s
-            </div>
-            <div style={{ fontWeight: 700, fontSize: '0.88rem' }}>{w.name}</div>
-            <div style={{ fontSize: '0.78rem', color: currentAmmo === 0 ? '#f87171' : '#facc15' }}>
-              Ammo: {currentAmmo}/{w.ammo}
-            </div>
-
-            {/* Cooldown progress bar */}
-            <div
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        {weapons.map((w) => {
+          const isActive = w.id === activeWeaponId;
+          const ammo = ammoByWeapon[w.id] ?? w.ammo;
+          return (
+            <button
+              key={w.id}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                onSelect(w.id);
+              }}
               style={{
-                marginTop: 5,
-                height: 4,
-                width: '100%',
-                background: 'rgba(15, 23, 42, 0.7)',
-                borderRadius: 2,
-                overflow: 'hidden',
+                padding: isCompact ? '5px 9px' : '8px 12px',
+                borderRadius: 9,
+                background: isActive
+                  ? 'linear-gradient(145deg, rgba(56, 189, 248, 0.28), rgba(2, 132, 199, 0.42))'
+                  : 'rgba(15, 23, 42, 0.8)',
+                border: isActive
+                  ? '1.5px solid #38bdf8'
+                  : '1px solid rgba(148, 163, 184, 0.28)',
+                color: isActive ? '#f8fafc' : '#94a3b8',
+                backdropFilter: 'blur(6px)',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                touchAction: 'manipulation',
               }}
             >
-              <div
+              <span
                 style={{
-                  height: '100%',
-                  width: `${barPct}%`,
-                  background: barPct < 100 ? '#f97316' : '#22c55e',
+                  fontSize: isCompact ? '0.68rem' : '0.78rem',
+                  fontWeight: 800,
                 }}
-              />
-            </div>
-          </button>
-        );
-      })}
+              >
+                {w.name}
+              </span>
+              <span
+                style={{
+                  fontSize: isCompact ? '0.64rem' : '0.72rem',
+                  fontWeight: 700,
+                  color: ammo === 0 ? '#f87171' : '#38bdf8',
+                }}
+              >
+                {ammo}/{w.ammo}
+              </span>
+            </button>
+          );
+        })}
 
-      <button
-        onClick={(e) => {
-          e.currentTarget.blur();
-          onReload();
-        }}
-        style={{
-          padding: '8px 12px',
-          background: 'rgba(30, 41, 59, 0.9)',
-          border: '1px solid #475569',
-          borderRadius: 8,
-          color: '#e2e8f0',
-          fontWeight: 600,
-          fontSize: '0.82rem',
-          cursor: 'pointer',
-        }}
-      >
-        Reload [R]
-      </button>
+        <button
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            onReload();
+          }}
+          style={{
+            padding: isCompact ? '5px 9px' : '8px 12px',
+            borderRadius: 9,
+            background: 'rgba(30, 41, 59, 0.85)',
+            border: '1px solid rgba(250, 204, 21, 0.55)',
+            color: '#fde047',
+            backdropFilter: 'blur(6px)',
+            fontSize: isCompact ? '0.66rem' : '0.76rem',
+            fontWeight: 800,
+            cursor: 'pointer',
+            touchAction: 'manipulation',
+          }}
+        >
+          RLD
+        </button>
+      </div>
+
+      {progress > 0 && (
+        <div
+          style={{
+            width: '100%',
+            height: 3,
+            borderRadius: 999,
+            background: 'rgba(15, 23, 42, 0.8)',
+            overflow: 'hidden',
+          }}
+        >
+          <div
+            style={{
+              width: `${Math.round(progress * 100)}%`,
+              height: '100%',
+              background: '#f59e0b',
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }

@@ -1,0 +1,566 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+  type ReactElement,
+} from 'react';
+import { Canvas, useFrame } from '@react-three/fiber';
+import { Physics, RigidBody, type RapierRigidBody } from '@react-three/rapier';
+import { Grid } from '@react-three/drei';
+import { Player, type ProjectileSpawn } from './entities/Player';
+import { Bullet } from './entities/Bullet';
+import { DynamicProp } from './entities/DynamicProp';
+import { MazeArena } from './entities/MazeArena';
+import { RemotePlayer, type RemotePlayerData } from './entities/RemotePlayer';
+import { SpawnMenu } from './ui/SpawnMenu';
+import { MobileControls, type MobileInputState } from './ui/MobileControls';
+import { WeaponBar } from './ui/WeaponBar';
+import { DEFAULT_WEAPONS, type WeaponConfig } from './types/weapon';
+import {
+  computeShapeMass,
+  useSpawnedObjects,
+  type ShapeType,
+  type SpawnConfig,
+} from './hooks/useSpawnedObjects';
+import { socket } from './network/socket';
+
+interface BulletData {
+  id: number;
+  ownerId: string;
+  weaponId: number;
+  position: [number, number, number];
+  velocity: [number, number, number];
+}
+
+interface DbPropPayload {
+  id: string;
+  ownerId?: string;
+  shape: ShapeType;
+  posX: number;
+  posY: number;
+  posZ: number;
+  rotationY?: number;
+  size: number;
+  color: string;
+  density: number;
+  isMovable: boolean;
+}
+
+interface SyncedTransform {
+  id: string;
+  position: [number, number, number];
+  quaternion: [number, number, number, number];
+}
+
+type BodyMap = Map<string, RapierRigidBody>;
+type UpdateMap = Map<string, SyncedTransform>;
+
+function PhysicsObjectsSync({
+  bodiesRef,
+  remoteUpdatesRef,
+}: {
+  bodiesRef: MutableRefObject<BodyMap>;
+  remoteUpdatesRef: MutableRefObject<UpdateMap>;
+}): null {
+  const lastBroadcast = useRef(0);
+
+  useFrame(() => {
+    // 1. Apply incoming transforms pushed by other players
+    if (remoteUpdatesRef.current.size > 0) {
+      remoteUpdatesRef.current.forEach((update, id) => {
+        const rb = bodiesRef.current.get(id);
+        if (rb && rb.isValid()) {
+          rb.setTranslation(
+            { x: update.position[0], y: update.position[1], z: update.position[2] },
+            true
+          );
+          rb.setRotation(
+            {
+              x: update.quaternion[0],
+              y: update.quaternion[1],
+              z: update.quaternion[2],
+              w: update.quaternion[3],
+            },
+            true
+          );
+          rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+          rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        }
+      });
+      remoteUpdatesRef.current.clear();
+    }
+
+    // 2. Broadcast locally moved doors & dynamic props at ~15Hz
+    const now = performance.now();
+    if (now - lastBroadcast.current < 65) return;
+    lastBroadcast.current = now;
+
+    const moved: SyncedTransform[] = [];
+    bodiesRef.current.forEach((rb, id) => {
+      if (!rb.isValid() || rb.isSleeping()) return;
+      const v = rb.linvel();
+      const av = rb.angvel();
+      const speedSq =
+        v.x * v.x + v.y * v.y + v.z * v.z + av.x * av.x + av.y * av.y + av.z * av.z;
+
+      if (speedSq > 0.02) {
+        const t = rb.translation();
+        const r = rb.rotation();
+        moved.push({
+          id,
+          position: [t.x, t.y, t.z],
+          quaternion: [r.x, r.y, r.z, r.w],
+        });
+      }
+    });
+
+    if (moved.length > 0) {
+      socket.emit('world:syncObjects', moved);
+    }
+  });
+
+  return null;
+}
+
+export function App(): ReactElement {
+  const [bullets, setBullets] = useState<BulletData[]>([]);
+  const [remotePlayers, setRemotePlayers] = useState<Record<string, RemotePlayerData>>({});
+  const [stats, setStats] = useState({ hp: 100, kills: 0, deaths: 0 });
+
+  const [weapons, setWeapons] = useState<WeaponConfig[]>(DEFAULT_WEAPONS);
+  const [activeWeaponId, setActiveWeaponId] = useState<number>(1);
+  const ammoRef = useRef<Record<number, number>>({ 1: 12, 2: 6, 3: 3 });
+  const [ammoByWeapon, setAmmoByWeapon] = useState<Record<number, number>>({
+    1: 12,
+    2: 6,
+    3: 3,
+  });
+  const [cooldownState, setCooldownState] = useState({ until: 0, duration: 0 });
+
+  const syncedBodiesRef = useRef<BodyMap>(new Map());
+  const remoteUpdatesRef = useRef<UpdateMap>(new Map());
+
+  const playerTransformRef = useRef<{
+    position: [number, number, number];
+    direction: [number, number, number];
+  }>({
+    position: [0, 2, 0],
+    direction: [0, 0, -1],
+  });
+
+  const registerSyncedBody = useCallback((id: string, body: RapierRigidBody | null) => {
+    if (body) {
+      syncedBodiesRef.current.set(id, body);
+    } else {
+      syncedBodiesRef.current.delete(id);
+    }
+  }, []);
+
+  const {
+    objects,
+    myCount,
+    addObject,
+    appendRemoteObject,
+    removeObject,
+    replaceAllObjects,
+  } = useSpawnedObjects();
+
+  const mobileInputRef = useRef<MobileInputState>({ moveX: 0, moveY: 0 });
+  const mobileActionsRef = useRef<{ jump: () => void; shoot: () => void }>({
+    jump: () => { },
+    shoot: () => { },
+  });
+
+  const registerMobileActions = useCallback(
+    (actions: { jump: () => void; shoot: () => void }) => {
+      mobileActionsRef.current = actions;
+    },
+    []
+  );
+
+  const activeWeapon = useMemo(
+    () => weapons.find((w) => w.id === activeWeaponId) ?? weapons[0],
+    [weapons, activeWeaponId]
+  );
+
+  const handleSelectWeapon = useCallback((weaponId: number) => {
+    setActiveWeaponId(weaponId);
+    socket.emit('player:weapon', weaponId);
+  }, []);
+
+  const handleConsumeAmmo = useCallback(() => {
+    const current = ammoRef.current[activeWeaponId] ?? 0;
+    if (current <= 0) return false;
+
+    const nextCount = current - 1;
+    ammoRef.current = { ...ammoRef.current, [activeWeaponId]: nextCount };
+    setAmmoByWeapon(ammoRef.current);
+    return true;
+  }, [activeWeaponId]);
+
+  const handleReload = useCallback(() => {
+    const nextMap = { ...ammoRef.current, [activeWeaponId]: activeWeapon.ammo };
+    ammoRef.current = nextMap;
+    setAmmoByWeapon(nextMap);
+  }, [activeWeaponId, activeWeapon.ammo]);
+
+  const handleAddInFront = useCallback(
+    (config: Omit<SpawnConfig, 'position' | 'rotationY'>) => {
+      const { position: p, direction: d } = playerTransformRef.current;
+      const forwardOffset = (2.2 + config.size * 0.6) * 2;
+      const rotationY = Math.atan2(d[0], d[2]);
+
+      const halfHeight =
+        config.shape === 'tetrapod'
+          ? config.size * 0.625
+          : config.shape === 'bridge'
+            ? 0.25
+            : config.shape === 'wall'
+              ? config.size * 0.4
+              : config.size * 0.5;
+
+      const spawnY = Math.max(p[1] - 0.5 + halfHeight, halfHeight);
+
+      addObject({
+        ...config,
+        rotationY: Number(rotationY.toFixed(3)),
+        position: [
+          Number((p[0] + d[0] * forwardOffset).toFixed(2)),
+          Number(spawnY.toFixed(2)),
+          Number((p[2] + d[2] * forwardOffset).toFixed(2)),
+        ],
+      });
+    },
+    [addObject]
+  );
+
+  useEffect(() => {
+    const mapDbProp = (pr: DbPropPayload) => ({
+      id: pr.id,
+      ownerId: pr.ownerId,
+      shape: pr.shape,
+      position: [pr.posX, pr.posY, pr.posZ] as [number, number, number],
+      rotationY: pr.rotationY ?? 0,
+      size: pr.size,
+      color: pr.color,
+      density: pr.density,
+      isMovable: pr.isMovable,
+      computedMass: pr.isMovable ? computeShapeMass(pr.shape, pr.size, pr.density) : Infinity,
+    });
+
+    const onConnect = () => {
+      const urlName = new URLSearchParams(window.location.search).get('name')?.trim();
+      const savedName =
+        urlName ||
+        sessionStorage.getItem('pixele_username') ||
+        `Player_${Math.floor(Math.random() * 900 + 100)}`;
+
+      sessionStorage.setItem('pixele_username', savedName);
+      socket.emit('player:join', savedName);
+    };
+
+    if (socket.connected) onConnect();
+    socket.on('connect', onConnect);
+
+    socket.on('world:init', ({ self, players, props, weapons: dbWeapons }) => {
+      setStats({ hp: self.hp, kills: self.kills, deaths: self.deaths });
+
+      if (Array.isArray(dbWeapons) && dbWeapons.length > 0) {
+        setWeapons(dbWeapons);
+        const initialAmmo: Record<number, number> = {};
+        for (const w of dbWeapons as WeaponConfig[]) {
+          initialAmmo[w.id] = w.ammo;
+        }
+        ammoRef.current = initialAmmo;
+        setAmmoByWeapon(initialAmmo);
+      }
+
+      const map: Record<string, RemotePlayerData> = {};
+      for (const p of players) {
+        if (p.socketId !== socket.id) {
+          map[p.socketId] = {
+            id: p.socketId,
+            position: p.position,
+            rotationY: p.rotationY,
+            color: p.color,
+            weaponId: p.weaponId ?? 1,
+          };
+        }
+      }
+      setRemotePlayers(map);
+      replaceAllObjects((props as DbPropPayload[]).map(mapDbProp));
+    });
+
+    socket.on('player:joined', (p) => {
+      if (p.socketId === socket.id) return;
+      setRemotePlayers((prev) => ({
+        ...prev,
+        [p.socketId]: {
+          id: p.socketId,
+          position: p.position,
+          rotationY: p.rotationY,
+          color: p.color,
+          weaponId: p.weaponId ?? 1,
+        },
+      }));
+    });
+
+    socket.on('player:moved', ({ socketId, position, rotationY }) => {
+      setRemotePlayers((prev) =>
+        prev[socketId]
+          ? { ...prev, [socketId]: { ...prev[socketId], position, rotationY } }
+          : prev
+      );
+    });
+
+    socket.on('player:weaponChanged', ({ socketId, weaponId }) => {
+      setRemotePlayers((prev) =>
+        prev[socketId] ? { ...prev, [socketId]: { ...prev[socketId], weaponId } } : prev
+      );
+    });
+
+    socket.on(
+      'player:shot',
+      ({
+        ownerId,
+        weaponId,
+        projectiles,
+      }: {
+        ownerId: string;
+        weaponId: number;
+        projectiles: ProjectileSpawn[];
+      }) => {
+        if (ownerId === socket.id) return;
+        setBullets((prev) => [
+          ...prev,
+          ...projectiles.map((proj) => ({
+            id: performance.now() + Math.random(),
+            ownerId,
+            weaponId,
+            position: proj.position,
+            velocity: proj.velocity,
+          })),
+        ]);
+      }
+    );
+
+    socket.on('world:objectsSynced', (updates: SyncedTransform[]) => {
+      for (const u of updates) {
+        remoteUpdatesRef.current.set(u.id, u);
+      }
+    });
+
+    socket.on('player:hp', ({ socketId, hp }) => {
+      if (socketId === socket.id) {
+        setStats((prev) => ({ ...prev, hp }));
+      }
+    });
+
+    socket.on('player:killed', ({ killerId, killerKills, victimId, victimDeaths }) => {
+      if (killerId === socket.id) {
+        setStats((prev) => ({ ...prev, kills: killerKills }));
+      }
+      if (victimId === socket.id) {
+        setStats((prev) => ({ ...prev, hp: 100, deaths: victimDeaths }));
+      }
+    });
+
+    socket.on('prop:added', (pr: DbPropPayload) => {
+      appendRemoteObject(mapDbProp(pr));
+    });
+
+    socket.on('prop:removed', (id: string) => {
+      removeObject(id);
+    });
+
+    socket.on('prop:cleared', () => {
+      replaceAllObjects([]);
+    });
+
+    socket.on('player:left', (socketId: string) => {
+      setRemotePlayers((prev) => {
+        const next = { ...prev };
+        delete next[socketId];
+        return next;
+      });
+    });
+
+    return () => {
+      socket.off('connect', onConnect);
+      socket.off('world:init');
+      socket.off('player:joined');
+      socket.off('player:moved');
+      socket.off('player:weaponChanged');
+      socket.off('player:shot');
+      socket.off('world:objectsSynced');
+      socket.off('player:hp');
+      socket.off('player:killed');
+      socket.off('prop:added');
+      socket.off('prop:removed');
+      socket.off('prop:cleared');
+      socket.off('player:left');
+    };
+  }, [appendRemoteObject, removeObject, replaceAllObjects]);
+
+  const handleShoot = useCallback(
+    (weaponId: number, projectiles: ProjectileSpawn[], cooldownMs: number) => {
+      const ownerId = socket.id ?? 'local';
+      setCooldownState({
+        until: performance.now() + cooldownMs,
+        duration: cooldownMs,
+      });
+
+      setBullets((prev) => [
+        ...prev,
+        ...projectiles.map((proj) => ({
+          id: performance.now() + Math.random(),
+          ownerId,
+          weaponId,
+          position: proj.position,
+          velocity: proj.velocity,
+        })),
+      ]);
+      socket.emit('player:shoot', { weaponId, projectiles });
+    },
+    []
+  );
+
+  const handleExpire = useCallback((id: number) => {
+    setBullets((prev) => prev.filter((b) => b.id !== id));
+  }, []);
+
+  return (
+    <>
+      <SpawnMenu onAdd={handleAddInFront} count={myCount} />
+
+      <div
+        style={{
+          position: 'fixed',
+          top: 16,
+          right: 16,
+          zIndex: 20,
+          padding: '8px 14px',
+          background: 'rgba(15, 23, 42, 0.88)',
+          border: '1px solid #334155',
+          borderRadius: 8,
+          color: '#f8fafc',
+          fontFamily: 'system-ui, sans-serif',
+          fontSize: '0.85rem',
+          display: 'flex',
+          gap: 14,
+        }}
+      >
+        <span>
+          HP: <strong style={{ color: '#22c55e' }}>{stats.hp}</strong>
+        </span>
+        <span>
+          Kills: <strong>{stats.kills}</strong>
+        </span>
+        <span>
+          Deaths: <strong>{stats.deaths}</strong>
+        </span>
+      </div>
+
+      <WeaponBar
+        weapons={weapons}
+        activeWeaponId={activeWeaponId}
+        ammoByWeapon={ammoByWeapon}
+        cooldownState={cooldownState}
+        onSelect={handleSelectWeapon}
+        onReload={handleReload}
+      />
+
+      <MobileControls
+        inputRef={mobileInputRef}
+        onJump={() => mobileActionsRef.current.jump()}
+        onShoot={() => mobileActionsRef.current.shoot()}
+      />
+
+      <Canvas shadows dpr={[1, 2]} camera={{ position: [0, 8, 12], fov: 50 }}>
+        <color attach="background" args={['#090d16']} />
+
+        <ambientLight intensity={0.45} />
+        <directionalLight
+          position={[30, 50, 25]}
+          intensity={1.6}
+          castShadow
+          shadow-mapSize={[2048, 2048]}
+          shadow-camera-left={-85}
+          shadow-camera-right={85}
+          shadow-camera-top={85}
+          shadow-camera-bottom={-85}
+          shadow-camera-far={160}
+        />
+
+        <Grid
+          position={[0, 0.01, 0]}
+          args={[160, 160]}
+          cellSize={1}
+          cellThickness={0.75}
+          cellColor="#1e293b"
+          sectionSize={4}
+          sectionThickness={1.5}
+          sectionColor="#38bdf8"
+          fadeDistance={110}
+          fadeStrength={1.2}
+        />
+
+        <Physics gravity={[0, -15, 0]}>
+          <PhysicsObjectsSync
+            bodiesRef={syncedBodiesRef}
+            remoteUpdatesRef={remoteUpdatesRef}
+          />
+
+          <Player
+            activeWeapon={activeWeapon}
+            onConsumeAmmo={handleConsumeAmmo}
+            onReload={handleReload}
+            onSelectWeapon={handleSelectWeapon}
+            onShoot={handleShoot}
+            mobileInputRef={mobileInputRef}
+            registerMobileActions={registerMobileActions}
+            playerTransformRef={playerTransformRef}
+          />
+
+          {Object.values(remotePlayers).map((rp) => (
+            <RemotePlayer key={rp.id} data={rp} />
+          ))}
+
+          <MazeArena registerSyncedBody={registerSyncedBody} />
+
+          {bullets.map((b) => (
+            <Bullet
+              key={b.id}
+              id={b.id}
+              ownerId={b.ownerId}
+              weaponId={b.weaponId}
+              position={b.position}
+              velocity={b.velocity}
+              onExpire={handleExpire}
+            />
+          ))}
+
+          {objects.map((obj) => (
+            <DynamicProp
+              key={obj.id}
+              item={obj}
+              registerSyncedBody={registerSyncedBody}
+            />
+          ))}
+
+          <RigidBody type="fixed" name="fixed-wall">
+            <mesh receiveShadow position={[0, -0.5, 0]}>
+              <boxGeometry args={[160, 1, 160]} />
+              <meshStandardMaterial color="#0f172a" />
+            </mesh>
+          </RigidBody>
+        </Physics>
+      </Canvas>
+    </>
+  );
+}
+
+export default App;

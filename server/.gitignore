@@ -1,0 +1,15 @@
+# Dependencies
+node_modules/
+
+# Compiled TypeScript output (Render builds this via `npm run build`)
+dist/
+
+# Environment variables (contains Supabase DATABASE_URL)
+.env
+.env.*
+!.env.example
+
+# Logs & OS files
+npm-debug.log*
+.DS_Store
+Thumbs.db

@@ -1,8 +1,8 @@
-import { useRef, useState, type MutableRefObject } from 'react';
+import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 
 export interface MobileInputState {
-  moveX: number; // -1 to 1
-  moveY: number; // -1 to 1 (positive = forward)
+  moveX: number;
+  moveY: number;
 }
 
 interface MobileControlsProps {
@@ -11,82 +11,91 @@ interface MobileControlsProps {
   onShoot: () => void;
 }
 
-const MAX_RADIUS = 44;
+export function MobileControls({
+  inputRef,
+  onJump,
+  onShoot,
+}: MobileControlsProps) {
+  const [isMobile, setIsMobile] = useState(() => window.innerWidth <= 768);
+  const [knobPos, setKnobPos] = useState({ x: 0, y: 0 });
+  const touchIdRef = useRef<number | null>(null);
+  const baseCenterRef = useRef({ x: 0, y: 0 });
 
-export function MobileControls({ inputRef, onJump, onShoot }: MobileControlsProps) {
-  const [knob, setKnob] = useState({ x: 0, y: 0 });
-  const activePointerId = useRef<number | null>(null);
-  const centerRef = useRef({ x: 0, y: 0 });
+  useEffect(() => {
+    const onResize = () => setIsMobile(window.innerWidth <= 768);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
-  const handleJoystickDown = (e: React.PointerEvent<HTMLDivElement>) => {
+  const baseSize = isMobile ? 96 : 120;
+  const knobSize = isMobile ? 38 : 48;
+  const maxRadius = baseSize * 0.38;
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    activePointerId.current = e.pointerId;
-
+    if (touchIdRef.current !== null) return;
+    const touch = e.changedTouches[0];
     const rect = e.currentTarget.getBoundingClientRect();
-    centerRef.current = {
+    touchIdRef.current = touch.identifier;
+    baseCenterRef.current = {
       x: rect.left + rect.width / 2,
       y: rect.top + rect.height / 2,
     };
-    updateKnob(e.clientX, e.clientY);
   };
 
-  const handleJoystickMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (activePointerId.current !== e.pointerId) return;
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
     e.stopPropagation();
-    updateKnob(e.clientX, e.clientY);
+    if (touchIdRef.current === null) return;
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const touch = e.changedTouches[i];
+      if (touch.identifier === touchIdRef.current) {
+        const dx = touch.clientX - baseCenterRef.current.x;
+        const dy = touch.clientY - baseCenterRef.current.y;
+        const dist = Math.hypot(dx, dy);
+        const clamped = Math.min(dist, maxRadius);
+        const angle = Math.atan2(dy, dx);
+
+        const kx = Math.cos(angle) * clamped;
+        const ky = Math.sin(angle) * clamped;
+        setKnobPos({ x: kx, y: ky });
+
+        inputRef.current.moveX = kx / maxRadius;
+        inputRef.current.moveY = -ky / maxRadius;
+      }
+    }
   };
 
-  const handleJoystickUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (activePointerId.current !== e.pointerId) return;
+  const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
     e.stopPropagation();
-    activePointerId.current = null;
-    setKnob({ x: 0, y: 0 });
-    inputRef.current.moveX = 0;
-    inputRef.current.moveY = 0;
-  };
-
-  const updateKnob = (clientX: number, clientY: number) => {
-    const dx = clientX - centerRef.current.x;
-    const dy = clientY - centerRef.current.y;
-    const dist = Math.hypot(dx, dy);
-    const clampedDist = Math.min(dist, MAX_RADIUS);
-    const angle = Math.atan2(dy, dx);
-
-    const kx = Math.cos(angle) * clampedDist;
-    const ky = Math.sin(angle) * clampedDist;
-
-    setKnob({ x: kx, y: ky });
-    inputRef.current.moveX = kx / MAX_RADIUS;
-    // Screen Y goes down, so invert for forward movement
-    inputRef.current.moveY = -ky / MAX_RADIUS;
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      if (e.changedTouches[i].identifier === touchIdRef.current) {
+        touchIdRef.current = null;
+        setKnobPos({ x: 0, y: 0 });
+        inputRef.current.moveX = 0;
+        inputRef.current.moveY = 0;
+      }
+    }
   };
 
   return (
-    <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        pointerEvents: 'none',
-        zIndex: 15,
-      }}
-    >
-      {/* Left Thumb: Virtual Joystick */}
+    <>
+      {/* Left Virtual Joystick */}
       <div
-        onPointerDown={handleJoystickDown}
-        onPointerMove={handleJoystickMove}
-        onPointerUp={handleJoystickUp}
-        onPointerCancel={handleJoystickUp}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
         style={{
           position: 'fixed',
-          bottom: 28,
-          left: 28,
-          width: 116,
-          height: 116,
+          bottom: isMobile ? 20 : 28,
+          left: isMobile ? 16 : 28,
+          width: baseSize,
+          height: baseSize,
           borderRadius: '50%',
           background: 'rgba(15, 23, 42, 0.55)',
-          border: '2px solid rgba(56, 189, 248, 0.5)',
-          pointerEvents: 'auto',
+          border: '2px solid rgba(56, 189, 248, 0.45)',
+          zIndex: 25,
+          touchAction: 'none',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
@@ -94,26 +103,28 @@ export function MobileControls({ inputRef, onJump, onShoot }: MobileControlsProp
       >
         <div
           style={{
-            width: 46,
-            height: 46,
+            width: knobSize,
+            height: knobSize,
             borderRadius: '50%',
-            background: 'rgba(56, 189, 248, 0.85)',
-            boxShadow: '0 2px 10px rgba(0,0,0,0.4)',
-            transform: `translate(${knob.x}px, ${knob.y}px)`,
+            background: 'rgba(56, 189, 248, 0.75)',
+            transform: `translate(${knobPos.x}px, ${knobPos.y}px)`,
+            pointerEvents: 'none',
           }}
         />
       </div>
 
-      {/* Right Thumb: Jump & Fire Action Buttons */}
+      {/* Right JUMP + FIRE Cluster */}
       <div
+        onPointerDown={(e) => e.stopPropagation()}
         style={{
           position: 'fixed',
-          bottom: 28,
-          right: 28,
+          bottom: isMobile ? 20 : 28,
+          right: isMobile ? 14 : 28,
+          zIndex: 25,
           display: 'flex',
-          gap: 14,
-          alignItems: 'flex-end',
-          pointerEvents: 'auto',
+          alignItems: 'center',
+          gap: isMobile ? 10 : 14,
+          touchAction: 'manipulation',
         }}
       >
         <button
@@ -122,15 +133,16 @@ export function MobileControls({ inputRef, onJump, onShoot }: MobileControlsProp
             onJump();
           }}
           style={{
-            width: 68,
-            height: 68,
+            width: isMobile ? 54 : 68,
+            height: isMobile ? 54 : 68,
             borderRadius: '50%',
-            background: 'rgba(14, 165, 233, 0.78)',
-            border: '2px solid #7dd3fc',
-            color: 'white',
+            background: 'rgba(2, 132, 199, 0.85)',
+            color: '#fff',
+            border: '2px solid #38bdf8',
             fontWeight: 700,
-            fontSize: '0.85rem',
-            boxShadow: '0 4px 12px rgba(0,0,0,0.4)',
+            fontSize: isMobile ? '0.72rem' : '0.82rem',
+            cursor: 'pointer',
+            touchAction: 'manipulation',
           }}
         >
           JUMP
@@ -142,20 +154,21 @@ export function MobileControls({ inputRef, onJump, onShoot }: MobileControlsProp
             onShoot();
           }}
           style={{
-            width: 78,
-            height: 78,
+            width: isMobile ? 64 : 80,
+            height: isMobile ? 64 : 80,
             borderRadius: '50%',
-            background: 'rgba(234, 179, 8, 0.85)',
-            border: '2px solid #fef08a',
-            color: '#0f172a',
+            background: 'rgba(220, 38, 38, 0.88)',
+            color: '#fff',
+            border: '2px solid #f87171',
             fontWeight: 800,
-            fontSize: '0.95rem',
-            boxShadow: '0 4px 12px rgba(0,0,0,0.4)',
+            fontSize: isMobile ? '0.78rem' : '0.9rem',
+            cursor: 'pointer',
+            touchAction: 'manipulation',
           }}
         >
           FIRE
         </button>
       </div>
-    </div>
+    </>
   );
 }

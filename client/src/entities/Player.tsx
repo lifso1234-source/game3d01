@@ -77,6 +77,7 @@ export function Player({
   const yawRef = useRef(0);
   const pitchRef = useRef(0.28);
   const isDraggingLook = useRef(false);
+  const activeLookPointerId = useRef<number | null>(null);
   const lastPointer = useRef({ x: 0, y: 0 });
 
   const lastShotAt = useRef(0);
@@ -297,7 +298,7 @@ export function Player({
     };
   }, []);
 
-  // Keyboard (E to shoot, Space to jump, R to reload, 1-3 weapons) & pointer camera rotation only
+  // Keyboard (E to shoot, Space to jump, R to reload, 1-3 weapons) & multi-touch-safe camera rotation
   useEffect(() => {
     const slots =
       equippedWeaponIds && equippedWeaponIds.length === 3
@@ -337,12 +338,22 @@ export function Player({
     const dom = gl.domElement;
 
     const onPointerDown = (e: PointerEvent) => {
+      // Ignore secondary touches if a camera look finger is already active
+      if (activeLookPointerId.current !== null) return;
+      activeLookPointerId.current = e.pointerId;
       isDraggingLook.current = true;
       lastPointer.current = { x: e.clientX, y: e.clientY };
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      if (!isDraggingLook.current) return;
+      // Only process movement from the exact pointer that started the camera drag
+      if (
+        !isDraggingLook.current ||
+        e.pointerId !== activeLookPointerId.current
+      ) {
+        return;
+      }
+
       const dx = e.clientX - lastPointer.current.x;
       const dy = e.clientY - lastPointer.current.y;
       lastPointer.current = { x: e.clientX, y: e.clientY };
@@ -354,7 +365,9 @@ export function Player({
       );
     };
 
-    const onPointerUp = () => {
+    const onPointerUp = (e: PointerEvent) => {
+      if (e.pointerId !== activeLookPointerId.current) return;
+      activeLookPointerId.current = null;
       isDraggingLook.current = false;
     };
 
@@ -363,6 +376,7 @@ export function Player({
     dom.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
 
     return () => {
       window.removeEventListener('keydown', onKeyDown);
@@ -370,6 +384,7 @@ export function Player({
       dom.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
     };
   }, [gl.domElement, equippedWeaponIds, fireWeapon, onReload, onSelectWeapon, triggerJump]);
 

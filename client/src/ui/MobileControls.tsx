@@ -34,6 +34,15 @@ export function MobileControls({
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
+  // Continuous fire while holding down the FIRE button (great for SMG)
+  useEffect(() => {
+    if (!firePressed) return;
+    const interval = window.setInterval(() => {
+      onShoot();
+    }, 80);
+    return () => window.clearInterval(interval);
+  }, [firePressed, onShoot]);
+
   const baseSize = isCompact ? 96 : 120;
   const knobSize = isCompact ? 38 : 48;
   const maxRadius = baseSize * 0.36;
@@ -90,6 +99,7 @@ export function MobileControls({
     <>
       {/* Left Thumb: Virtual Movement Joystick */}
       <div
+        onPointerDown={(e) => e.stopPropagation()}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
@@ -114,6 +124,7 @@ export function MobileControls({
           backdropFilter: 'blur(6px)',
           zIndex: 25,
           touchAction: 'none',
+          userSelect: 'none',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
@@ -159,12 +170,14 @@ export function MobileControls({
         }}
       >
         <button
+          type="button"
           onPointerDown={(e) => {
             e.stopPropagation();
             setJumpPressed(true);
             onJump();
           }}
           onPointerUp={() => setJumpPressed(false)}
+          onPointerCancel={() => setJumpPressed(false)}
           onPointerLeave={() => setJumpPressed(false)}
           style={{
             width: isCompact ? 54 : 66,
@@ -181,7 +194,7 @@ export function MobileControls({
             fontWeight: 800,
             fontSize: isCompact ? '0.68rem' : '0.8rem',
             cursor: 'pointer',
-            touchAction: 'manipulation',
+            touchAction: 'none',
             transform: jumpPressed ? 'scale(0.92)' : 'scale(1)',
             transition: 'transform 0.08s ease',
             display: 'flex',
@@ -198,12 +211,14 @@ export function MobileControls({
         </button>
 
         <button
+          type="button"
           onPointerDown={(e) => {
             e.stopPropagation();
             setFirePressed(true);
             onShoot();
           }}
           onPointerUp={() => setFirePressed(false)}
+          onPointerCancel={() => setFirePressed(false)}
           onPointerLeave={() => setFirePressed(false)}
           style={{
             width: isCompact ? 74 : 88,
@@ -222,7 +237,7 @@ export function MobileControls({
             fontSize: isCompact ? '0.8rem' : '0.95rem',
             letterSpacing: '0.05em',
             cursor: 'pointer',
-            touchAction: 'manipulation',
+            touchAction: 'none',
             transform: firePressed ? 'scale(0.92)' : 'scale(1)',
             transition: 'transform 0.08s ease',
             display: 'flex',

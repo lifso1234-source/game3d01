@@ -231,19 +231,21 @@ export function Player({
       direction: [facingDir.current.x, 0, facingDir.current.z],
     };
 
-    // 6. Broadcast position and aim rotation to other players at ~20Hz
+    // 6. Broadcast position and aim rotation to other players at ~25Hz
     const now = performance.now();
-    if (now - lastNetSync.current > 50) {
+    if (now - lastNetSync.current > 40) {
       lastNetSync.current = now;
+      const currentVel = body.linvel();
       socket.emit('player:move', {
         position: [pos.x, pos.y, pos.z],
+        velocity: [currentVel.x, currentVel.y, currentVel.z],
         rotationY: targetRotY,
       });
     }
   });
 
   return (
-<RigidBody
+    <RigidBody
       ref={bodyRef}
       name="local-player"
       position={[0, 2, 0]}

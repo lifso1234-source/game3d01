@@ -308,10 +308,18 @@ export function App(): ReactElement {
       }));
     });
 
-    socket.on('player:moved', ({ socketId, position, rotationY }) => {
+    socket.on('player:moved', ({ socketId, position, velocity, rotationY }) => {
       setRemotePlayers((prev) =>
         prev[socketId]
-          ? { ...prev, [socketId]: { ...prev[socketId], position, rotationY } }
+          ? {
+            ...prev,
+            [socketId]: {
+              ...prev[socketId],
+              position,
+              velocity: velocity ?? [0, 0, 0],
+              rotationY,
+            },
+          }
           : prev
       );
     });

@@ -32,6 +32,7 @@ import {
   logoutPlayer,
   type AuthUser,
 } from './network/socket';
+import { LaserBeam, type LaserBeamData } from './entities/LaserBeam';
 
 interface BulletData {
   id: number;
@@ -135,14 +136,33 @@ export function App(): ReactElement {
   const [bullets, setBullets] = useState<BulletData[]>([]);
   const [remotePlayers, setRemotePlayers] = useState<Record<string, RemotePlayerData>>({});
   const [stats, setStats] = useState({ hp: 100, kills: 0, deaths: 0 });
+  const [deathFade, setDeathFade] = useState(false);
 
   const [weapons, setWeapons] = useState<WeaponConfig[]>(DEFAULT_WEAPONS);
-  const [activeWeaponId, setActiveWeaponId] = useState<number>(1);
-  const ammoRef = useRef<Record<number, number>>({ 1: 12, 2: 6, 3: 3 });
+  const [loadoutIds, setLoadoutIds] = useState<number[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('pixele_loadout') || 'null');
+      if (Array.isArray(saved) && saved.length === 3) return saved;
+    } catch { }
+    return [1, 2, 3];
+  });
+  const [activeWeaponId, setActiveWeaponId] = useState<number>(() => loadoutIds[0] ?? 1);
+
+  const ammoRef = useRef<Record<number, number>>({
+    1: 12,
+    2: 6,
+    3: 3,
+    4: 30,
+    5: 4,
+    6: 10,
+  });
   const [ammoByWeapon, setAmmoByWeapon] = useState<Record<number, number>>({
     1: 12,
     2: 6,
     3: 3,
+    4: 30,
+    5: 4,
+    6: 10,
   });
   const [cooldownState, setCooldownState] = useState({ until: 0, duration: 0 });
 
@@ -151,7 +171,7 @@ export function App(): ReactElement {
 
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
 
-  const [deathFade, setDeathFade] = useState(false);
+  const [laserBeams, setLaserBeams] = useState<LaserBeamData[]>([]);
 
   const playerTransformRef = useRef<{
     position: [number, number, number];
@@ -191,9 +211,20 @@ export function App(): ReactElement {
     []
   );
 
+  // Only the 3 weapons chosen on the entry screen
+  const equippedWeapons = useMemo(() => {
+    const picked = loadoutIds
+      .map((id) => weapons.find((w) => w.id === id))
+      .filter((w): w is WeaponConfig => Boolean(w));
+    return picked.length === 3 ? picked : weapons.slice(0, 3);
+  }, [weapons, loadoutIds]);
+
   const activeWeapon = useMemo(
-    () => weapons.find((w) => w.id === activeWeaponId) ?? weapons[0],
-    [weapons, activeWeaponId]
+    () =>
+      equippedWeapons.find((w) => w.id === activeWeaponId) ??
+      equippedWeapons[0] ??
+      weapons[0],
+    [equippedWeapons, activeWeaponId, weapons]
   );
 
   const handleSelectWeapon = useCallback((weaponId: number) => {
@@ -202,20 +233,20 @@ export function App(): ReactElement {
   }, []);
 
   const handleConsumeAmmo = useCallback(() => {
-    const current = ammoRef.current[activeWeaponId] ?? 0;
+    const current = ammoRef.current[activeWeapon.id] ?? 0;
     if (current <= 0) return false;
 
     const nextCount = current - 1;
-    ammoRef.current = { ...ammoRef.current, [activeWeaponId]: nextCount };
+    ammoRef.current = { ...ammoRef.current, [activeWeapon.id]: nextCount };
     setAmmoByWeapon(ammoRef.current);
     return true;
-  }, [activeWeaponId]);
+  }, [activeWeapon.id]);
 
   const handleReload = useCallback(() => {
-    const nextMap = { ...ammoRef.current, [activeWeaponId]: activeWeapon.ammo };
+    const nextMap = { ...ammoRef.current, [activeWeapon.id]: activeWeapon.ammo };
     ammoRef.current = nextMap;
     setAmmoByWeapon(nextMap);
-  }, [activeWeaponId, activeWeapon.ammo]);
+  }, [activeWeapon.id, activeWeapon.ammo]);
 
   const handleAddInFront = useCallback(
     (config: Omit<SpawnConfig, 'position' | 'rotationY'>) => {
@@ -247,13 +278,16 @@ export function App(): ReactElement {
     [addObject]
   );
 
-  // Connect authenticated WebSocket after name entry
+
+  // Connect authenticated WebSocket after name + 3-weapon loadout selection
   useEffect(() => {
     const token = localStorage.getItem('pixele_token');
     if (!authUser || !token) return;
 
     const onConnect = () => {
       socket.emit('player:join');
+      socket.emit('player:loadout', loadoutIds);
+      socket.emit('player:weapon', loadoutIds[0]);
     };
 
     const onConnectError = (err: Error) => {
@@ -271,7 +305,7 @@ export function App(): ReactElement {
       socket.off('connect', onConnect);
       socket.off('connect_error', onConnectError);
     };
-  }, [authUser]);
+  }, [authUser, loadoutIds]);
 
   // Multiplayer world & combat event listeners
   useEffect(() => {
@@ -497,7 +531,10 @@ export function App(): ReactElement {
   if (!authUser) {
     return (
       <AuthScreen
-        onAuthenticated={(token, user) => {
+        weapons={weapons}
+        onAuthenticated={(token, user, chosenIds) => {
+          setLoadoutIds(chosenIds);
+          setActiveWeaponId(chosenIds[0]);
           setStats((prev) => ({
             ...prev,
             kills: user.kills,
@@ -537,7 +574,10 @@ export function App(): ReactElement {
           {authUser.username}
         </span>
         <span>
-          HP: <strong style={{ color: '#22c55e' }}>{stats.hp}</strong>
+          HP:{' '}
+          <strong style={{ color: stats.hp <= 30 ? '#ef4444' : '#22c55e' }}>
+            {stats.hp}
+          </strong>
         </span>
         <span>
           Kills: <strong>{stats.kills}</strong>
@@ -565,21 +605,6 @@ export function App(): ReactElement {
           Exit
         </button>
       </div>
-
-      <WeaponBar
-        weapons={weapons}
-        activeWeaponId={activeWeaponId}
-        ammoByWeapon={ammoByWeapon}
-        cooldownState={cooldownState}
-        onSelect={handleSelectWeapon}
-        onReload={handleReload}
-      />
-
-      <MobileControls
-        inputRef={mobileInputRef}
-        onJump={() => mobileActionsRef.current.jump()}
-        onShoot={() => mobileActionsRef.current.shoot()}
-      />
 
       {/* Death & Respawn Screen Fade Overlay */}
       <div
@@ -624,6 +649,21 @@ export function App(): ReactElement {
         </div>
       </div>
 
+      <WeaponBar
+        weapons={equippedWeapons}
+        activeWeaponId={activeWeapon.id}
+        ammoByWeapon={ammoByWeapon}
+        cooldownState={cooldownState}
+        onSelect={handleSelectWeapon}
+        onReload={handleReload}
+      />
+
+      <MobileControls
+        inputRef={mobileInputRef}
+        onJump={() => mobileActionsRef.current.jump()}
+        onShoot={() => mobileActionsRef.current.shoot()}
+      />
+
       <Canvas shadows dpr={[1, 1.5]} camera={{ position: [0, 8, 12], fov: 50 }}>
         <color attach="background" args={['#090d16']} />
 
@@ -639,6 +679,18 @@ export function App(): ReactElement {
           shadow-camera-bottom={-85}
           shadow-camera-far={160}
         />
+
+        {laserBeams.map((beam) => (
+          <LaserBeam
+            key={beam.id}
+            id={beam.id}
+            start={beam.start}
+            end={beam.end}
+            onExpire={(beamId) =>
+              setLaserBeams((prev) => prev.filter((b) => b.id !== beamId))
+            }
+          />
+        ))}
 
         <Grid
           position={[0, 0.01, 0]}
@@ -661,6 +713,7 @@ export function App(): ReactElement {
 
           <Player
             activeWeapon={activeWeapon}
+            equippedWeaponIds={loadoutIds}
             onConsumeAmmo={handleConsumeAmmo}
             onReload={handleReload}
             onSelectWeapon={handleSelectWeapon}
@@ -668,6 +721,13 @@ export function App(): ReactElement {
             mobileInputRef={mobileInputRef}
             registerMobileActions={registerMobileActions}
             playerTransformRef={playerTransformRef}
+            onLaserFire={({ start, end }) => {
+              setLaserBeams((prev) => [
+                ...prev,
+                { id: performance.now() + Math.random(), start, end },
+              ]);
+              socket.emit('player:laser', { start, end });
+            }}
           />
 
           {Object.values(remotePlayers).map((rp) => (

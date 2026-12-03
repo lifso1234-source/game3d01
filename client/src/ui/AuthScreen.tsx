@@ -1,11 +1,16 @@
 import { useState, type FormEvent } from 'react';
 import { enterWithUsername, type AuthUser } from '../network/socket';
+import { DEFAULT_WEAPONS, type WeaponConfig } from '../types/weapon';
 
 interface AuthScreenProps {
-  onAuthenticated: (token: string, user: AuthUser) => void;
+  weapons?: WeaponConfig[];
+  onAuthenticated: (token: string, user: AuthUser, loadoutIds: number[]) => void;
 }
 
-export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
+export function AuthScreen({
+  weapons = DEFAULT_WEAPONS,
+  onAuthenticated,
+}: AuthScreenProps) {
   const [username, setUsername] = useState(() => {
     try {
       const saved = localStorage.getItem('pixele_user');
@@ -14,17 +19,44 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
       return '';
     }
   });
+
+  const [loadoutIds, setLoadoutIds] = useState<number[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('pixele_loadout') || 'null');
+      if (Array.isArray(saved) && saved.length === 3) return saved;
+    } catch {}
+    return [1, 2, 3];
+  });
+
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
+  const toggleWeapon = (id: number) => {
+    setLoadoutIds((prev) => {
+      if (prev.includes(id)) {
+        return prev.filter((item) => item !== id);
+      }
+      if (prev.length >= 3) {
+        return [...prev.slice(1), id];
+      }
+      return [...prev, id];
+    });
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (loadoutIds.length !== 3) {
+      setError('Please select 3 weapons before entering.');
+      return;
+    }
+
     setError(null);
     setLoading(true);
 
     try {
       const { token, user } = await enterWithUsername(username);
-      onAuthenticated(token, user);
+      localStorage.setItem('pixele_loadout', JSON.stringify(loadoutIds));
+      onAuthenticated(token, user, loadoutIds);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong');
     } finally {
@@ -45,25 +77,26 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
         background: 'radial-gradient(circle at 50% 25%, #1e293b 0%, #090d16 75%)',
         fontFamily: 'system-ui, -apple-system, sans-serif',
         color: '#f8fafc',
+        overflowY: 'auto',
       }}
     >
       <div
         style={{
           width: '100%',
-          maxWidth: 360,
-          background: 'rgba(15, 23, 42, 0.88)',
+          maxWidth: 420,
+          background: 'rgba(15, 23, 42, 0.9)',
           backdropFilter: 'blur(12px)',
           border: '1px solid rgba(56, 189, 248, 0.3)',
           borderRadius: 18,
-          padding: '28px 24px',
+          padding: '24px 20px',
           boxShadow: '0 20px 50px rgba(0, 0, 0, 0.65)',
         }}
       >
-        <div style={{ textAlign: 'center', marginBottom: 22 }}>
+        <div style={{ textAlign: 'center', marginBottom: 16 }}>
           <h1
             style={{
               margin: 0,
-              fontSize: '1.65rem',
+              fontSize: '1.6rem',
               fontWeight: 900,
               letterSpacing: '0.04em',
               background: 'linear-gradient(90deg, #38bdf8, #e879f9)',
@@ -73,8 +106,8 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
           >
             PIXELE ARENA
           </h1>
-          <p style={{ margin: '6px 0 0', fontSize: '0.85rem', color: '#94a3b8' }}>
-            Enter your soldier name to join
+          <p style={{ margin: '4px 0 0', fontSize: '0.82rem', color: '#94a3b8' }}>
+            Enter your name and pick 3 weapons
           </p>
         </div>
 
@@ -91,22 +124,110 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
             style={{
               width: '100%',
               boxSizing: 'border-box',
-              padding: '12px 14px',
+              padding: '11px 14px',
               borderRadius: 11,
               border: '1px solid rgba(56, 189, 248, 0.4)',
               background: 'rgba(2, 6, 23, 0.85)',
               color: '#f8fafc',
               fontSize: '1rem',
               textAlign: 'center',
-              fontWeight: 600,
+              fontWeight: 700,
               outline: 'none',
             }}
           />
 
+          {/* 3-Slot Weapon Loadout Picker */}
+          <div>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                fontSize: '0.78rem',
+                fontWeight: 700,
+                color: '#cbd5e1',
+                marginBottom: 8,
+              }}
+            >
+              <span>SELECT LOADOUT</span>
+              <span style={{ color: loadoutIds.length === 3 ? '#22c55e' : '#facc15' }}>
+                {loadoutIds.length} / 3 Equipped
+              </span>
+            </div>
+
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(2, 1fr)',
+                gap: 8,
+              }}
+            >
+              {weapons.map((w) => {
+                const slotIndex = loadoutIds.indexOf(w.id);
+                const selected = slotIndex !== -1;
+
+                return (
+                  <button
+                    key={w.id}
+                    type="button"
+                    onClick={() => toggleWeapon(w.id)}
+                    style={{
+                      textAlign: 'left',
+                      padding: '9px 11px',
+                      borderRadius: 10,
+                      border: selected
+                        ? '1.5px solid #38bdf8'
+                        : '1px solid rgba(148, 163, 184, 0.25)',
+                      background: selected
+                        ? 'rgba(56, 189, 248, 0.16)'
+                        : 'rgba(2, 6, 23, 0.72)',
+                      color: '#f8fafc',
+                      cursor: 'pointer',
+                      transition: 'all 0.12s ease',
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        fontWeight: 800,
+                        fontSize: '0.88rem',
+                      }}
+                    >
+                      <span>{w.name}</span>
+                      {selected && (
+                        <span
+                          style={{
+                            background: '#0284c7',
+                            borderRadius: 999,
+                            padding: '1px 7px',
+                            fontSize: '0.68rem',
+                            fontWeight: 800,
+                          }}
+                        >
+                          #{slotIndex + 1}
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      style={{
+                        marginTop: 3,
+                        fontSize: '0.72rem',
+                        color: '#94a3b8',
+                      }}
+                    >
+                      DMG {w.damage} · Ammo {w.ammo}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {error && (
             <div
               style={{
-                padding: '9px 12px',
+                padding: '8px 12px',
                 borderRadius: 9,
                 background: 'rgba(239, 68, 68, 0.16)',
                 border: '1px solid rgba(248, 113, 113, 0.5)',
@@ -122,21 +243,29 @@ export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || loadoutIds.length !== 3}
             style={{
               padding: '12px 0',
               borderRadius: 11,
               border: 'none',
-              background: loading ? '#334155' : 'linear-gradient(135deg, #38bdf8, #0284c7)',
+              background:
+                loading || loadoutIds.length !== 3
+                  ? '#334155'
+                  : 'linear-gradient(135deg, #38bdf8, #0284c7)',
               color: '#ffffff',
               fontWeight: 800,
               fontSize: '1rem',
               letterSpacing: '0.04em',
-              cursor: loading ? 'wait' : 'pointer',
-              boxShadow: '0 8px 20px rgba(2, 132, 199, 0.4)',
+              cursor: loading || loadoutIds.length !== 3 ? 'not-allowed' : 'pointer',
+              boxShadow:
+                loadoutIds.length === 3 ? '0 8px 20px rgba(2, 132, 199, 0.4)' : 'none',
             }}
           >
-            {loading ? 'Joining...' : 'PLAY'}
+            {loading
+              ? 'Joining...'
+              : loadoutIds.length === 3
+                ? 'PLAY'
+                : `Pick ${3 - loadoutIds.length} More`}
           </button>
         </form>
       </div>

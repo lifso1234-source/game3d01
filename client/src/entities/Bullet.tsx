@@ -1,14 +1,15 @@
-import { useEffect, useRef } from 'react';
-import { ActiveCollisionTypes } from '@dimforge/rapier3d-compat';
+import { useEffect, useRef, type ReactElement } from 'react';
 import {
   BallCollider,
   RigidBody,
-  type RapierRigidBody,
   type IntersectionEnterPayload,
+  type RapierRigidBody,
 } from '@react-three/rapier';
 import { socket } from '../network/socket';
 
-interface BulletProps {
+import { ActiveCollisionTypes } from '@dimforge/rapier3d-compat';
+
+export interface BulletProps {
   id: number;
   ownerId: string;
   weaponId: number;
@@ -17,6 +18,27 @@ interface BulletProps {
   onExpire: (id: number) => void;
 }
 
+const BULLET_STYLES: Record<
+  number,
+  { radius: number; color: string; emissive: string }
+> = {
+  1: { radius: 0.13, color: '#38bdf8', emissive: '#0284c7' }, // Pistol (Cyan)
+  2: { radius: 0.10, color: '#f97316', emissive: '#ea580c' }, // Shotgun (Orange)
+  3: { radius: 0.25, color: '#ef4444', emissive: '#dc2626' }, // Bazooka (Red)
+  4: { radius: 0.09, color: '#facc15', emissive: '#ca8a04' }, // SMG (Yellow)
+  5: { radius: 0.14, color: '#14b8a6', emissive: '#0d9488' }, // Sniper (Teal)
+  6: { radius: 0.16, color: '#e879f9', emissive: '#c026d4' }, // Laser (Magenta)
+};
+
+const PROP_IMPULSE_BY_WEAPON: Record<number, number> = {
+  1: 6,  // Pistol
+  2: 10, // Shotgun (per pellet)
+  3: 32, // Bazooka
+  4: 3,  // SMG
+  5: 18, // Sniper
+  6: 9,  // Laser
+};
+
 export function Bullet({
   id,
   ownerId,
@@ -24,9 +46,11 @@ export function Bullet({
   position,
   velocity,
   onExpire,
-}: BulletProps) {
+}: BulletProps): ReactElement {
   const bodyRef = useRef<RapierRigidBody | null>(null);
   const consumedRef = useRef(false);
+
+  const style = BULLET_STYLES[weaponId] ?? BULLET_STYLES[1];
 
   useEffect(() => {
     if (bodyRef.current) {
@@ -35,7 +59,11 @@ export function Bullet({
         true
       );
     }
-    const timer = setTimeout(() => onExpire(id), 2200);
+
+    const timer = setTimeout(() => {
+      onExpire(id);
+    }, 2200);
+
     return () => clearTimeout(timer);
   }, [id, velocity, onExpire]);
 
@@ -45,12 +73,11 @@ export function Bullet({
     const localId = socket.id ?? 'local';
     const hitName = payload.other.rigidBodyObject?.name;
 
-    // Ignore hitting the shooter's own body
-    if (hitName === 'local-player' && ownerId === localId) {
-      return;
-    }
+    // Ignore hitting the shooter's own body or other bullets
+    if (hitName === 'local-player' && ownerId === localId) return;
+    if (hitName === 'bullet') return;
 
-    // Check RemotePlayer's userData.socketId
+    // Check if we hit a RemotePlayer (userData.socketId)
     const userData = (payload.other.rigidBody?.userData ??
       payload.other.rigidBodyObject?.userData) as
       | { socketId?: string }
@@ -74,10 +101,24 @@ export function Bullet({
       return;
     }
 
-    // Ignore hitting other bullets
-    if (hitName === 'bullet') return;
+    // Push movable DynamicProp bodies on impact
+    const otherBody = payload.other.rigidBody;
+    if (otherBody && otherBody.isDynamic()) {
+      const strength = PROP_IMPULSE_BY_WEAPON[weaponId] ?? 6;
+      const speed = Math.hypot(velocity[0], velocity[1], velocity[2]) || 1;
 
-    // Otherwise hit wall, floor, or prop
+      otherBody.wakeUp();
+      otherBody.applyImpulse(
+        {
+          x: (velocity[0] / speed) * strength,
+          y: Math.max(0.15, velocity[1] / speed) * strength * 0.5,
+          z: (velocity[2] / speed) * strength,
+        },
+        true
+      );
+    }
+
+    // Hit a wall, floor, or dynamic prop -> destroy bullet
     consumedRef.current = true;
     onExpire(id);
   };
@@ -93,17 +134,17 @@ export function Bullet({
       colliders={false}
     >
       <BallCollider
-        args={[weaponId === 3 ? 0.32 : 0.22]}
+        args={[style.radius + 0.08]}
         sensor
         activeCollisionTypes={ActiveCollisionTypes.ALL}
         onIntersectionEnter={handleIntersection}
       />
       <mesh>
-        <sphereGeometry args={[weaponId === 3 ? 0.24 : 0.13, 10, 10]} />
+        <sphereGeometry args={[style.radius, 10, 10]} />
         <meshStandardMaterial
-          color={weaponId === 3 ? '#ef4444' : weaponId === 2 ? '#f59e0b' : '#38bdf8'}
-          emissive={weaponId === 3 ? '#dc2626' : '#0284c7'}
-          emissiveIntensity={1.5}
+          color={style.color}
+          emissive={style.emissive}
+          emissiveIntensity={1.6}
         />
       </mesh>
     </RigidBody>

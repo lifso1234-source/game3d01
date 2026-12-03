@@ -26,6 +26,7 @@ interface LivePlayer {
   rotationY: number;
   hp: number;
   weaponId: number;
+  loadoutIds: number[];
   respawnLockUntil?: number;
 }
 
@@ -51,10 +52,56 @@ const DEFAULT_WEAPONS: Array<{
   damage: number;
   cooldown: number;
   ammo: number;
+  design: string;
 }> = [
-  { id: 1, name: "Pistol", damage: 20, cooldown: 350, ammo: 12 },
-  { id: 2, name: "Shotgun", damage: 15, cooldown: 850, ammo: 6 },
-  { id: 3, name: "Bazooka", damage: 75, cooldown: 1600, ammo: 3 },
+  {
+    id: 1,
+    name: "Pistol",
+    ammo: 12,
+    damage: 20,
+    cooldown: 350,
+    design: "compact-cyan",
+  },
+  {
+    id: 2,
+    name: "Shotgun",
+    ammo: 6,
+    damage: 15,
+    cooldown: 850,
+    design: "spread-orange",
+  },
+  {
+    id: 3,
+    name: "Bazooka",
+    ammo: 3,
+    damage: 75,
+    cooldown: 1600,
+    design: "heavy-red",
+  },
+  {
+    id: 4,
+    name: "SMG",
+    ammo: 30,
+    damage: 12,
+    cooldown: 130,
+    design: "rapid-yellow",
+  },
+  {
+    id: 5,
+    name: "Sniper",
+    ammo: 4,
+    damage: 90,
+    cooldown: 1400,
+    design: "long-teal",
+  },
+  {
+    id: 6,
+    name: "Laser",
+    ammo: 10,
+    damage: 35,
+    cooldown: 450,
+    design: "beam-magenta",
+  },
 ];
 
 const SPAWN_POINTS: Array<[number, number, number]> = [
@@ -76,6 +123,21 @@ function sanitizeUsername(raw: unknown): string {
     .slice(0, 20);
 }
 
+function parseValidLoadout(
+  ids: unknown,
+  weaponMap: Map<number, Weapon>,
+): number[] {
+  if (!Array.isArray(ids)) return [1, 2, 3];
+  const validUnique = Array.from(
+    new Set(
+      ids.filter(
+        (id): id is number => typeof id === "number" && weaponMap.has(id),
+      ),
+    ),
+  ).slice(0, 3);
+  return validUnique.length === 3 ? validUnique : [1, 2, 3];
+}
+
 async function bootstrap(): Promise<void> {
   await AppDataSource.initialize();
 
@@ -83,14 +145,9 @@ async function bootstrap(): Promise<void> {
   const propRepo = AppDataSource.getRepository(SavedProp);
   const weaponRepo = AppDataSource.getRepository(Weapon);
 
-  // Seed default weapons if the table is empty
-  const existingWeapons = await weaponRepo.find({ order: { id: "ASC" } });
-  let weapons = existingWeapons;
-  if (weapons.length === 0) {
-    weapons = await weaponRepo.save(
-      DEFAULT_WEAPONS.map((w) => weaponRepo.create(w)),
-    );
-  }
+  // Upsert all 6 weapons so existing rows also receive updated stats/designs
+  await weaponRepo.save(DEFAULT_WEAPONS.map((w) => weaponRepo.create(w)));
+  const weapons = await weaponRepo.find({ order: { id: "ASC" } });
   const weaponMap = new Map<number, Weapon>(weapons.map((w) => [w.id, w]));
 
   const app = express();
@@ -98,6 +155,7 @@ async function bootstrap(): Promise<void> {
   app.use(express.json());
 
   const livePlayers = new Map<string, LivePlayer>();
+  const pendingLoadouts = new Map<string, number[]>();
   const activePropsByPlayer = new Map<string, Set<string>>();
 
   // Name-only entry: auto-creates new player in DB or loads existing K/D stats
@@ -111,7 +169,6 @@ async function bootstrap(): Promise<void> {
         });
       }
 
-      // Prevent duplicate active sessions with the same name
       for (const active of livePlayers.values()) {
         if (active.dbRecord.username.toLowerCase() === username.toLowerCase()) {
           return res
@@ -170,7 +227,6 @@ async function bootstrap(): Promise<void> {
     },
   });
 
-  // Verify JWT once at WebSocket handshake (zero overhead during 25Hz gameplay)
   io.use((socket, next) => {
     const token = socket.handshake.auth?.token;
     if (typeof token !== "string" || !token) {
@@ -188,7 +244,7 @@ async function bootstrap(): Promise<void> {
   });
 
   io.on("connection", (socket) => {
-    socket.on("player:join", async () => {
+    socket.on("player:join", async (payload?: { loadoutIds?: unknown }) => {
       try {
         const username: string = socket.data.username;
 
@@ -205,13 +261,20 @@ async function bootstrap(): Promise<void> {
           dbRecord = await playerRepo.save(dbRecord);
         }
 
+        // Resolve loadout from payload, pendingLoadouts (if player:loadout arrived during DB await), or default
+        const rawLoadout = payload?.loadoutIds ??
+          pendingLoadouts.get(socket.id) ?? [1, 2, 3];
+        pendingLoadouts.delete(socket.id);
+        const loadoutIds = parseValidLoadout(rawLoadout, weaponMap);
+
         const livePlayer: LivePlayer = {
           socketId: socket.id,
           dbRecord,
           position: [0, 2, 0],
           rotationY: 0,
           hp: 100,
-          weaponId: 1,
+          weaponId: loadoutIds[0],
+          loadoutIds,
         };
 
         livePlayers.set(socket.id, livePlayer);
@@ -253,6 +316,26 @@ async function bootstrap(): Promise<void> {
       }
     });
 
+    socket.on("player:loadout", (ids: unknown) => {
+      const validLoadout = parseValidLoadout(ids, weaponMap);
+      const player = livePlayers.get(socket.id);
+
+      if (!player) {
+        // Store if player:join is still awaiting Supabase DB lookup
+        pendingLoadouts.set(socket.id, validLoadout);
+        return;
+      }
+
+      player.loadoutIds = validLoadout;
+      if (!validLoadout.includes(player.weaponId)) {
+        player.weaponId = validLoadout[0];
+        socket.broadcast.emit("player:weaponChanged", {
+          socketId: socket.id,
+          weaponId: player.weaponId,
+        });
+      }
+    });
+
     socket.on(
       "player:move",
       ({
@@ -267,7 +350,6 @@ async function bootstrap(): Promise<void> {
         const player = livePlayers.get(socket.id);
         if (!player) return;
 
-        // Ignore in-flight pre-death movement packets right after a respawn
         if (player.respawnLockUntil && Date.now() < player.respawnLockUntil) {
           return;
         }
@@ -287,6 +369,7 @@ async function bootstrap(): Promise<void> {
     socket.on("player:weapon", (weaponId: number) => {
       const player = livePlayers.get(socket.id);
       if (!player) return;
+      if (!player.loadoutIds.includes(weaponId)) return;
 
       player.weaponId = weaponId;
       socket.broadcast.emit("player:weaponChanged", {
@@ -319,7 +402,7 @@ async function bootstrap(): Promise<void> {
 
     socket.on(
       "player:hit",
-      async ({
+      ({
         targetSocketId,
         weaponId,
         knockbackDir,
@@ -333,12 +416,20 @@ async function bootstrap(): Promise<void> {
         const attacker = livePlayers.get(socket.id);
         const victim = livePlayers.get(targetSocketId);
         if (!attacker || !victim) return;
+        if (!attacker.loadoutIds.includes(weaponId)) return;
 
         const weapon = weaponMap.get(weaponId);
         const damage = weapon ? weapon.damage : 20;
 
-        // Knockback force per weapon: Pistol = 9, Shotgun = 16, Bazooka = 24
-        const knockbackStrength = weaponId === 3 ? 24 : weaponId === 2 ? 16 : 9;
+        const knockbackByWeapon: Record<number, number> = {
+          1: 9,
+          2: 16,
+          3: 24,
+          4: 5,
+          5: 18,
+          6: 11,
+        };
+        const knockbackStrength = knockbackByWeapon[weaponId] ?? 9;
         const dirX = Array.isArray(knockbackDir) ? knockbackDir[0] : 0;
         const dirZ = Array.isArray(knockbackDir) ? knockbackDir[1] : 0;
         const knockback: [number, number, number] = [
@@ -357,18 +448,8 @@ async function bootstrap(): Promise<void> {
           const spawnPosition =
             SPAWN_POINTS[Math.floor(Math.random() * SPAWN_POINTS.length)];
           victim.position = spawnPosition;
-
-          if (victim.hp === 0) {
-          attacker.dbRecord.kills += 1;
-          victim.dbRecord.deaths += 1;
-          victim.hp = 100;
-
-          const spawnPosition =
-            SPAWN_POINTS[Math.floor(Math.random() * SPAWN_POINTS.length)];
-          victim.position = spawnPosition;
           victim.respawnLockUntil = Date.now() + 250;
 
-          // Broadcast kill & respawn immediately (0ms DB wait)
           io.emit("player:killed", {
             killerId: socket.id,
             killerKills: attacker.dbRecord.kills,
@@ -377,20 +458,10 @@ async function bootstrap(): Promise<void> {
             spawnPosition,
           });
 
-          // Persist K/D to Supabase asynchronously in the background
           Promise.all([
             playerRepo.save(attacker.dbRecord),
             playerRepo.save(victim.dbRecord),
           ]).catch((err) => console.error("Failed to save K/D stats:", err));
-        }
-
-          io.emit("player:killed", {
-            killerId: socket.id,
-            killerKills: attacker.dbRecord.kills,
-            victimId: targetSocketId,
-            victimDeaths: victim.dbRecord.deaths,
-            spawnPosition,
-          });
         } else {
           io.emit("player:hp", {
             socketId: targetSocketId,
@@ -401,7 +472,6 @@ async function bootstrap(): Promise<void> {
       },
     );
 
-    // Ephemeral tactical builds: max 5 active per player, auto-despawn after 5s
     socket.on("prop:add", (prop: SavedProp & { ownerId?: string }) => {
       let playerProps = activePropsByPlayer.get(socket.id);
       if (!playerProps) {
@@ -429,14 +499,25 @@ async function bootstrap(): Promise<void> {
       io.emit("prop:cleared");
     });
 
-    // Relay moved doors & dynamic props to all other players
     socket.on("world:syncObjects", (updates: SyncedTransform[]) => {
       if (!Array.isArray(updates) || updates.length === 0) return;
       socket.broadcast.emit("world:objectsSynced", updates);
     });
 
+    socket.on(
+      "player:laser",
+      (beam: {
+        start: [number, number, number];
+        end: [number, number, number];
+      }) => {
+        if (!beam?.start || !beam?.end) return;
+        socket.broadcast.emit("player:laser", beam);
+      },
+    );
+
     socket.on("disconnect", () => {
       livePlayers.delete(socket.id);
+      pendingLoadouts.delete(socket.id);
 
       const owned = activePropsByPlayer.get(socket.id);
       if (owned) {

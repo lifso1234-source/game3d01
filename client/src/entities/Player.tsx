@@ -5,21 +5,27 @@ import {
   type MutableRefObject,
   type ReactElement,
 } from 'react';
-import { useFrame } from '@react-three/fiber';
+import { useFrame, useThree } from '@react-three/fiber';
 import {
   CuboidCollider,
   RigidBody,
+  useRapier,
   type RapierRigidBody,
 } from '@react-three/rapier';
 import * as THREE from 'three';
-import { useThirdPersonCamera } from '../hooks/useThirdPersonCamera';
-import type { MobileInputState } from '../ui/MobileControls';
 import type { WeaponConfig } from '../types/weapon';
+import type { MobileInputState } from '../ui/MobileControls';
 import { socket } from '../network/socket';
+import { WeaponModel } from './WeaponModel';
 
 export interface ProjectileSpawn {
   position: [number, number, number];
   velocity: [number, number, number];
+}
+
+export interface LaserBeamSpawn {
+  start: [number, number, number];
+  end: [number, number, number];
 }
 
 interface PlayerProps {
@@ -32,16 +38,22 @@ interface PlayerProps {
     projectiles: ProjectileSpawn[],
     cooldownMs: number
   ) => void;
+  onLaserFire?: (beam: LaserBeamSpawn) => void;
   mobileInputRef: MutableRefObject<MobileInputState>;
-  registerMobileActions: (actions: { jump: () => void; shoot: () => void }) => void;
+  registerMobileActions: (actions: {
+    jump: () => void;
+    shoot: () => void;
+  }) => void;
   playerTransformRef: MutableRefObject<{
     position: [number, number, number];
     direction: [number, number, number];
   }>;
+  equippedWeaponIds?: number[];
 }
 
 const MOVE_SPEED = 9.5;
-const JUMP_FORCE = 8.5;
+const JUMP_FORCE = 8.2;
+const NET_SYNC_INTERVAL_MS = 40;
 
 export function Player({
   activeWeapon,
@@ -49,20 +61,37 @@ export function Player({
   onReload,
   onSelectWeapon,
   onShoot,
+  onLaserFire,
   mobileInputRef,
   registerMobileActions,
   playerTransformRef,
+  equippedWeaponIds,
 }: PlayerProps): ReactElement {
   const bodyRef = useRef<RapierRigidBody | null>(null);
-  const meshRef = useRef<THREE.Group | null>(null);
-  const keys = useRef<Record<string, boolean>>({});
-  const isGrounded = useRef(false);
-  const jumpQueued = useRef(false);
-  const facingDir = useRef(new THREE.Vector3(0, 0, -1));
-  const lastShotTime = useRef(0);
-  const lastNetSync = useRef(0);
+  const meshGroupRef = useRef<THREE.Group | null>(null);
 
-  const { updateCamera } = useThirdPersonCamera();
+  const keysPressed = useRef<Set<string>>(new Set());
+  const isGrounded = useRef(true);
+  const jumpQueued = useRef(false);
+
+  const yawRef = useRef(0);
+  const pitchRef = useRef(0.28);
+  const isDraggingLook = useRef(false);
+  const lastPointer = useRef({ x: 0, y: 0 });
+
+  const lastShotAt = useRef(0);
+  const lastNetSync = useRef(0);
+  const knockbackVel = useRef(new THREE.Vector3(0, 0, 0));
+
+  // Reusable math vectors (zero per-frame allocations)
+  const forwardVec = useRef(new THREE.Vector3());
+  const rightVec = useRef(new THREE.Vector3());
+  const camTarget = useRef(new THREE.Vector3());
+  const camOffset = useRef(new THREE.Vector3());
+  const upAxis = useRef(new THREE.Vector3(0, 1, 0));
+
+  const { camera, gl } = useThree();
+  const { rapier, world } = useRapier();
 
   const triggerJump = useCallback(() => {
     if (isGrounded.current) {
@@ -70,100 +99,152 @@ export function Player({
     }
   }, []);
 
-  const triggerShoot = useCallback(() => {
+  const fireWeapon = useCallback(() => {
     const body = bodyRef.current;
     if (!body) return;
 
     const now = performance.now();
-    if (now - lastShotTime.current < activeWeapon.cooldown) return;
+    if (now - lastShotAt.current < activeWeapon.cooldown) return;
     if (!onConsumeAmmo()) return;
 
-    lastShotTime.current = now;
+    lastShotAt.current = now;
 
     const pos = body.translation();
-    const dir = facingDir.current.clone().normalize();
-    const muzzleOrigin = new THREE.Vector3(pos.x, pos.y + 0.15, pos.z).addScaledVector(
-      dir,
-      1.05
+    const yaw = yawRef.current;
+    const pitch = pitchRef.current;
+
+    const aimDir = new THREE.Vector3(
+      -Math.sin(yaw) * Math.cos(pitch * 0.45),
+      -Math.sin(pitch * 0.45) + 0.04,
+      -Math.cos(yaw) * Math.cos(pitch * 0.45)
+    ).normalize();
+
+    const muzzle = new THREE.Vector3(
+      pos.x + aimDir.x * 1.15,
+      pos.y + 0.25,
+      pos.z + aimDir.z * 1.15
     );
 
-    const projectiles: ProjectileSpawn[] = [];
+    // Laser (id === 6): instant hitscan raycast + fixed animated beam line
+    if (activeWeapon.id === 6) {
+      const maxRange = 90;
+      const ray = new rapier.Ray(
+        { x: muzzle.x, y: muzzle.y, z: muzzle.z },
+        { x: aimDir.x, y: aimDir.y, z: aimDir.z }
+      );
+
+      const hit = world.castRay(
+        ray,
+        maxRange,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        body
+      );
+
+      let endPoint: [number, number, number] = [
+        muzzle.x + aimDir.x * maxRange,
+        muzzle.y + aimDir.y * maxRange,
+        muzzle.z + aimDir.z * maxRange,
+      ];
+
+      if (hit) {
+        const hitDist = hit.timeOfImpact;
+        endPoint = [
+          muzzle.x + aimDir.x * hitDist,
+          muzzle.y + aimDir.y * hitDist,
+          muzzle.z + aimDir.z * hitDist,
+        ];
+
+        const hitRb = hit.collider.parent();
+        const userData = hitRb?.userData as { socketId?: string } | undefined;
+
+        if (userData?.socketId && userData.socketId !== socket.id) {
+          const horizLen = Math.hypot(aimDir.x, aimDir.z) || 1;
+          socket.emit('player:hit', {
+            targetSocketId: userData.socketId,
+            weaponId: 6,
+            knockbackDir: [aimDir.x / horizLen, aimDir.z / horizLen],
+          });
+        } else if (hitRb && hitRb.isDynamic()) {
+          hitRb.wakeUp();
+          hitRb.applyImpulse(
+            {
+              x: aimDir.x * 9,
+              y: Math.max(0.15, aimDir.y) * 4.5,
+              z: aimDir.z * 9,
+            },
+            true
+          );
+        }
+      }
+
+      onLaserFire?.({
+        start: [muzzle.x, muzzle.y, muzzle.z],
+        end: endPoint,
+      });
+      onShoot(activeWeapon.id, [], activeWeapon.cooldown);
+      return;
+    }
+
+    const batch: ProjectileSpawn[] = [];
 
     if (activeWeapon.id === 2) {
-      // Shotgun: 5-pellet horizontal spread
-      const pelletSpeed = 34;
-      const spreadAngles = [-0.14, -0.07, 0, 0.07, 0.14];
+      // Shotgun: 5-pellet spread
+      const spreadAngles = [-0.22, -0.11, 0, 0.11, 0.22];
+      const speed = 36;
       for (const angle of spreadAngles) {
-        const pelletDir = dir.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), angle);
-        projectiles.push({
-          position: [muzzleOrigin.x, muzzleOrigin.y, muzzleOrigin.z],
-          velocity: [
-            pelletDir.x * pelletSpeed,
-            0.6,
-            pelletDir.z * pelletSpeed,
-          ],
+        const dir = aimDir.clone().applyAxisAngle(upAxis.current, angle);
+        batch.push({
+          position: [muzzle.x, muzzle.y, muzzle.z],
+          velocity: [dir.x * speed, dir.y * speed, dir.z * speed],
         });
       }
     } else if (activeWeapon.id === 3) {
       // Bazooka: heavy rocket
-      const rocketSpeed = 24;
-      projectiles.push({
-        position: [muzzleOrigin.x, muzzleOrigin.y + 0.05, muzzleOrigin.z],
-        velocity: [dir.x * rocketSpeed, 1.2, dir.z * rocketSpeed],
+      const speed = 28;
+      batch.push({
+        position: [muzzle.x, muzzle.y, muzzle.z],
+        velocity: [aimDir.x * speed, aimDir.y * speed, aimDir.z * speed],
+      });
+    } else if (activeWeapon.id === 4) {
+      // SMG: rapid fire with slight recoil spread
+      const jitter = (Math.random() - 0.5) * 0.08;
+      const dir = aimDir.clone().applyAxisAngle(upAxis.current, jitter);
+      const speed = 48;
+      batch.push({
+        position: [muzzle.x, muzzle.y, muzzle.z],
+        velocity: [dir.x * speed, dir.y * speed, dir.z * speed],
+      });
+    } else if (activeWeapon.id === 5) {
+      // Sniper: ultra-fast high-damage shot
+      const speed = 85;
+      batch.push({
+        position: [muzzle.x, muzzle.y, muzzle.z],
+        velocity: [aimDir.x * speed, aimDir.y * speed, aimDir.z * speed],
       });
     } else {
-      // Pistol: fast single shot
-      const bulletSpeed = 42;
-      projectiles.push({
-        position: [muzzleOrigin.x, muzzleOrigin.y, muzzleOrigin.z],
-        velocity: [dir.x * bulletSpeed, 0.3, dir.z * bulletSpeed],
+      // Pistol (id === 1): balanced semi-auto
+      const speed = 42;
+      batch.push({
+        position: [muzzle.x, muzzle.y, muzzle.z],
+        velocity: [aimDir.x * speed, aimDir.y * speed, aimDir.z * speed],
       });
     }
 
-    onShoot(activeWeapon.id, projectiles, activeWeapon.cooldown);
-  }, [activeWeapon, onConsumeAmmo, onShoot]);
+    onShoot(activeWeapon.id, batch, activeWeapon.cooldown);
+  }, [activeWeapon, onConsumeAmmo, onLaserFire, onShoot, rapier, world]);
 
+  // Register mobile Shoot/Jump button callbacks
   useEffect(() => {
     registerMobileActions({
       jump: triggerJump,
-      shoot: triggerShoot,
+      shoot: fireWeapon,
     });
-  }, [registerMobileActions, triggerJump, triggerShoot]);
+  }, [registerMobileActions, triggerJump, fireWeapon]);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      keys.current[e.code] = true;
-
-      if (e.code === 'Space') {
-        e.preventDefault();
-        triggerJump();
-      } else if (e.code === 'KeyF' || e.code === 'Enter') {
-        triggerShoot();
-      } else if (e.code === 'KeyR') {
-        onReload();
-      } else if (e.code === 'Digit1') {
-        onSelectWeapon(1);
-      } else if (e.code === 'Digit2') {
-        onSelectWeapon(2);
-      } else if (e.code === 'Digit3') {
-        onSelectWeapon(3);
-      }
-    };
-
-    const onKeyUp = (e: KeyboardEvent) => {
-      keys.current[e.code] = false;
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-    };
-  }, [onReload, onSelectWeapon, triggerJump, triggerShoot]);
-
-  const knockbackVel = useRef(new THREE.Vector3(0, 0, 0));
-
+  // Listen for knockback on hits and instant spawn teleport on death
   useEffect(() => {
     const onHp = ({
       socketId,
@@ -184,11 +265,10 @@ export function Player({
     }: {
       victimId: string;
       spawnPosition?: [number, number, number];
-      knockback?: [number, number, number];
     }) => {
       if (victimId !== socket.id) return;
 
-      const target = spawnPosition ?? [0, 2, 0];
+      const target: [number, number, number] = spawnPosition ?? [0, 2, 0];
       knockbackVel.current.set(0, 0, 0);
       jumpQueued.current = false;
 
@@ -201,10 +281,11 @@ export function Player({
         bodyRef.current.setAngvel({ x: 0, y: 0, z: 0 }, true);
       }
 
+      lastNetSync.current = performance.now();
       socket.emit('player:move', {
         position: target,
         velocity: [0, 0, 0],
-        rotationY: 0,
+        rotationY: yawRef.current,
       });
     };
 
@@ -216,52 +297,124 @@ export function Player({
     };
   }, []);
 
+  // Keyboard (E to shoot, Space to jump, R to reload, 1-3 weapons) & pointer camera rotation only
+  useEffect(() => {
+    const slots =
+      equippedWeaponIds && equippedWeaponIds.length === 3
+        ? equippedWeaponIds
+        : [1, 2, 3];
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')
+      ) {
+        return;
+      }
+
+      keysPressed.current.add(e.code);
+
+      if (e.code === 'Space') {
+        triggerJump();
+      } else if (e.code === 'KeyE') {
+        fireWeapon();
+      } else if (e.code === 'KeyR') {
+        onReload();
+      } else if (e.code === 'Digit1') {
+        onSelectWeapon(slots[0]);
+      } else if (e.code === 'Digit2') {
+        onSelectWeapon(slots[1]);
+      } else if (e.code === 'Digit3') {
+        onSelectWeapon(slots[2]);
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      keysPressed.current.delete(e.code);
+    };
+
+    const dom = gl.domElement;
+
+    const onPointerDown = (e: PointerEvent) => {
+      isDraggingLook.current = true;
+      lastPointer.current = { x: e.clientX, y: e.clientY };
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (!isDraggingLook.current) return;
+      const dx = e.clientX - lastPointer.current.x;
+      const dy = e.clientY - lastPointer.current.y;
+      lastPointer.current = { x: e.clientX, y: e.clientY };
+
+      yawRef.current -= dx * 0.0055;
+      pitchRef.current = Math.max(
+        -0.35,
+        Math.min(1.05, pitchRef.current + dy * 0.0045)
+      );
+    };
+
+    const onPointerUp = () => {
+      isDraggingLook.current = false;
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    dom.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      dom.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+    };
+  }, [gl.domElement, equippedWeaponIds, fireWeapon, onReload, onSelectWeapon, triggerJump]);
+
   useFrame((_state, delta) => {
     const body = bodyRef.current;
     if (!body) return;
 
-    const pos = body.translation();
+    const dt = Math.min(delta, 0.05);
+    const keys = keysPressed.current;
+    const yaw = yawRef.current;
 
-    // Respawn if fallen out of bounds
-    if (pos.y < -6) {
-      body.setTranslation({ x: 0, y: 2, z: 0 }, true);
-      body.setLinvel({ x: 0, y: 0, z: 0 }, true);
-      isGrounded.current = false;
-      return;
+    // Continuous fire while holding E
+    if (keys.has('KeyE')) {
+      fireWeapon();
     }
 
-    // 1. Update fair third-person camera (pitch clamp & wall occlusion) and get aim vectors
-    const { yaw, forwardX, forwardZ } = updateCamera(pos, body);
-    const rightX = Math.cos(yaw);
-    const rightZ = -Math.sin(yaw);
+    // Horizontal forward & right vectors derived from camera yaw
+    forwardVec.current.set(-Math.sin(yaw), 0, -Math.cos(yaw));
+    rightVec.current.set(Math.cos(yaw), 0, -Math.sin(yaw));
 
-    // 2. Gather forward/back (throttle) and left/right (strafe) inputs
-    let forwardInput = mobileInputRef.current.moveY;
-    let strafeInput = mobileInputRef.current.moveX;
+    let inputForward = mobileInputRef.current.moveY;
+    let inputRight = mobileInputRef.current.moveX;
 
-    if (keys.current['KeyW'] || keys.current['ArrowUp']) forwardInput += 1;
-    if (keys.current['KeyS'] || keys.current['ArrowDown']) forwardInput -= 1;
-    if (keys.current['KeyD'] || keys.current['ArrowRight']) strafeInput += 1;
-    if (keys.current['KeyA'] || keys.current['ArrowLeft']) strafeInput -= 1;
+    if (keys.has('KeyW') || keys.has('ArrowUp')) inputForward += 1;
+    if (keys.has('KeyS') || keys.has('ArrowDown')) inputForward -= 1;
+    if (keys.has('KeyD') || keys.has('ArrowRight')) inputRight += 1;
+    if (keys.has('KeyA') || keys.has('ArrowLeft')) inputRight -= 1;
 
-    // Normalize diagonal input so diagonal movement isn't 1.41x faster
-    const moveVec = new THREE.Vector2(strafeInput, forwardInput);
-    if (moveVec.length() > 1) {
-      moveVec.normalize();
+    const inputLen = Math.hypot(inputForward, inputRight);
+    if (inputLen > 1) {
+      inputForward /= inputLen;
+      inputRight /= inputLen;
     }
 
-    const moveX = forwardX * moveVec.y + rightX * moveVec.x;
-    const moveZ = forwardZ * moveVec.y + rightZ * moveVec.x;
-
-    // 3. Orient player mesh and facingDir toward camera aim direction
-    facingDir.current.set(forwardX, 0, forwardZ).normalize();
-    const targetRotY = Math.atan2(facingDir.current.x, facingDir.current.z);
-    if (meshRef.current) {
-      meshRef.current.rotation.y = targetRotY;
-    }
+    const moveX =
+      forwardVec.current.x * inputForward + rightVec.current.x * inputRight;
+    const moveZ =
+      forwardVec.current.z * inputForward + rightVec.current.z * inputRight;
 
     const vel = body.linvel();
     let nextY = vel.y;
+
+    if (Math.abs(vel.y) < 0.05) {
+      isGrounded.current = true;
+    }
 
     if (jumpQueued.current && isGrounded.current) {
       nextY = JUMP_FORCE;
@@ -269,41 +422,73 @@ export function Player({
       jumpQueued.current = false;
     }
 
-    // Apply upward knockback pop if hit
     if (knockbackVel.current.y > 0.1) {
       nextY = Math.max(nextY, knockbackVel.current.y);
       isGrounded.current = false;
       knockbackVel.current.y = 0;
     }
 
+    const finalVx = moveX * MOVE_SPEED + knockbackVel.current.x;
+    const finalVz = moveZ * MOVE_SPEED + knockbackVel.current.z;
+
     body.setLinvel(
       {
-        x: moveX * MOVE_SPEED + knockbackVel.current.x,
+        x: finalVx,
         y: nextY,
-        z: moveZ * MOVE_SPEED + knockbackVel.current.z,
+        z: finalVz,
       },
       true
     );
 
     // Smoothly decay horizontal knockback impulse
-    knockbackVel.current.x *= Math.exp(-10 * delta);
-    knockbackVel.current.z *= Math.exp(-10 * delta);
+    const decay = Math.exp(-10 * dt);
+    knockbackVel.current.x *= decay;
+    knockbackVel.current.z *= decay;
 
-    // 5. Sync transform ref for shooting & building in front of player
+    // Rotate player visual mesh to face camera yaw
+    if (meshGroupRef.current) {
+      meshGroupRef.current.rotation.y = yaw;
+    }
+
+    const pos = body.translation();
+
+    // Update shared transform ref for Tactical Build spawning
     playerTransformRef.current = {
       position: [pos.x, pos.y, pos.z],
-      direction: [facingDir.current.x, 0, facingDir.current.z],
+      direction: [forwardVec.current.x, 0, forwardVec.current.z],
     };
 
-    // 6. Broadcast position and aim rotation to other players at ~25Hz
+    // Third-person camera follow
+    const camDist = 8.5;
+    const horizontalDist = camDist * Math.cos(pitchRef.current);
+    const verticalOffset = 2.2 + camDist * Math.sin(pitchRef.current);
+
+    camOffset.current.set(
+      Math.sin(yaw) * horizontalDist,
+      verticalOffset,
+      Math.cos(yaw) * horizontalDist
+    );
+
+    camTarget.current.set(pos.x, pos.y + 0.9, pos.z);
+    camera.position.lerp(camTarget.current.clone().add(camOffset.current), 0.25);
+    camera.lookAt(camTarget.current);
+
+    // Broadcast movement & velocity at 25Hz (every 40ms)
     const now = performance.now();
-    if (now - lastNetSync.current > 40) {
+    if (now - lastNetSync.current >= NET_SYNC_INTERVAL_MS) {
       lastNetSync.current = now;
-      const currentVel = body.linvel();
       socket.emit('player:move', {
-        position: [pos.x, pos.y, pos.z],
-        velocity: [currentVel.x, currentVel.y, currentVel.z],
-        rotationY: targetRotY,
+        position: [
+          Number(pos.x.toFixed(3)),
+          Number(pos.y.toFixed(3)),
+          Number(pos.z.toFixed(3)),
+        ],
+        velocity: [
+          Number(finalVx.toFixed(2)),
+          Number(nextY.toFixed(2)),
+          Number(finalVz.toFixed(2)),
+        ],
+        rotationY: Number(yaw.toFixed(3)),
       });
     }
   });
@@ -312,55 +497,34 @@ export function Player({
     <RigidBody
       ref={bodyRef}
       name="local-player"
+      type="dynamic"
       position={[0, 2, 0]}
-      colliders={false}
       enabledRotations={[false, false, false]}
-      friction={0.2}
-      restitution={0}
+      linearDamping={0}
+      friction={0}
+      colliders={false}
       onCollisionEnter={() => {
-        if (bodyRef.current && Math.abs(bodyRef.current.linvel().y) < 0.5) {
-          isGrounded.current = true;
-        }
+        isGrounded.current = true;
       }}
     >
-      <CuboidCollider args={[0.5, 0.5, 0.5]} />
-
-      <group ref={meshRef}>
-        {/* Player body cube */}
+      <CuboidCollider args={[0.45, 0.5, 0.45]} />
+      <group ref={meshGroupRef}>
+        {/* Player body */}
         <mesh castShadow receiveShadow>
-          <boxGeometry args={[1, 1, 1]} />
+          <boxGeometry args={[0.9, 1, 0.9]} />
           <meshStandardMaterial color="#38bdf8" roughness={0.35} />
         </mesh>
-
-        {/* Visor / Eyes facing +Z in local mesh space */}
-        <mesh position={[0, 0.2, 0.51]}>
-          <boxGeometry args={[0.62, 0.18, 0.04]} />
-          <meshStandardMaterial color="#0f172a" roughness={0.2} />
-        </mesh>
-
-        {/* Weapon barrel */}
-        <mesh position={[0.32, 0.08, 0.68]} castShadow>
-          <boxGeometry
-            args={
-              activeWeapon.id === 3
-                ? [0.22, 0.22, 0.85]
-                : activeWeapon.id === 2
-                  ? [0.18, 0.16, 0.68]
-                  : [0.12, 0.12, 0.52]
-            }
-          />
+        {/* Front visor */}
+        <mesh position={[0, 0.2, -0.46]}>
+          <boxGeometry args={[0.55, 0.2, 0.06]} />
           <meshStandardMaterial
-            color={
-              activeWeapon.id === 3
-                ? '#ef4444'
-                : activeWeapon.id === 2
-                  ? '#f59e0b'
-                  : '#94a3b8'
-            }
-            metalness={0.6}
-            roughness={0.3}
+            color="#f8fafc"
+            emissive="#38bdf8"
+            emissiveIntensity={0.6}
           />
         </mesh>
+        {/* Equipped 3D weapon */}
+        <WeaponModel design={activeWeapon.design} />
       </group>
     </RigidBody>
   );

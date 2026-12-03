@@ -25,7 +25,13 @@ import {
   type ShapeType,
   type SpawnConfig,
 } from './hooks/useSpawnedObjects';
-import { socket } from './network/socket';
+import { AuthScreen } from './ui/AuthScreen';
+import {
+  socket,
+  connectSocketWithToken,
+  logoutPlayer,
+  type AuthUser,
+} from './network/socket';
 
 interface BulletData {
   id: number;
@@ -143,6 +149,10 @@ export function App(): ReactElement {
   const syncedBodiesRef = useRef<BodyMap>(new Map());
   const remoteUpdatesRef = useRef<UpdateMap>(new Map());
 
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+
+  const [deathFade, setDeathFade] = useState(false);
+
   const playerTransformRef = useRef<{
     position: [number, number, number];
     direction: [number, number, number];
@@ -237,6 +247,33 @@ export function App(): ReactElement {
     [addObject]
   );
 
+  // Connect authenticated WebSocket after name entry
+  useEffect(() => {
+    const token = localStorage.getItem('pixele_token');
+    if (!authUser || !token) return;
+
+    const onConnect = () => {
+      socket.emit('player:join');
+    };
+
+    const onConnectError = (err: Error) => {
+      if (err.message.includes('Unauthorized')) {
+        logoutPlayer();
+        setAuthUser(null);
+      }
+    };
+
+    socket.on('connect', onConnect);
+    socket.on('connect_error', onConnectError);
+    connectSocketWithToken(token);
+
+    return () => {
+      socket.off('connect', onConnect);
+      socket.off('connect_error', onConnectError);
+    };
+  }, [authUser]);
+
+  // Multiplayer world & combat event listeners
   useEffect(() => {
     const mapDbProp = (pr: DbPropPayload) => ({
       id: pr.id,
@@ -250,20 +287,6 @@ export function App(): ReactElement {
       isMovable: pr.isMovable,
       computedMass: pr.isMovable ? computeShapeMass(pr.shape, pr.size, pr.density) : Infinity,
     });
-
-    const onConnect = () => {
-      const urlName = new URLSearchParams(window.location.search).get('name')?.trim();
-      const savedName =
-        urlName ||
-        sessionStorage.getItem('pixele_username') ||
-        `Player_${Math.floor(Math.random() * 900 + 100)}`;
-
-      sessionStorage.setItem('pixele_username', savedName);
-      socket.emit('player:join', savedName);
-    };
-
-    if (socket.connected) onConnect();
-    socket.on('connect', onConnect);
 
     socket.on('world:init', ({ self, players, props, weapons: dbWeapons }) => {
       setStats({ hp: self.hp, kills: self.kills, deaths: self.deaths });
@@ -309,19 +332,25 @@ export function App(): ReactElement {
     });
 
     socket.on('player:moved', ({ socketId, position, velocity, rotationY }) => {
-      setRemotePlayers((prev) =>
-        prev[socketId]
-          ? {
-            ...prev,
-            [socketId]: {
-              ...prev[socketId],
-              position,
-              velocity: velocity ?? [0, 0, 0],
-              rotationY,
-            },
-          }
-          : prev
-      );
+      setRemotePlayers((prev) => {
+        const existing = prev[socketId];
+        if (!existing) return prev;
+
+        // Ignore stale pre-death movement packets for 250ms after respawn
+        if (existing.respawnAt && performance.now() - existing.respawnAt < 250) {
+          return prev;
+        }
+
+        return {
+          ...prev,
+          [socketId]: {
+            ...existing,
+            position,
+            velocity: velocity ?? [0, 0, 0],
+            rotationY,
+          },
+        };
+      });
     });
 
     socket.on('player:weaponChanged', ({ socketId, weaponId }) => {
@@ -367,14 +396,33 @@ export function App(): ReactElement {
       }
     });
 
-    socket.on('player:killed', ({ killerId, killerKills, victimId, victimDeaths }) => {
-      if (killerId === socket.id) {
-        setStats((prev) => ({ ...prev, kills: killerKills }));
+    socket.on(
+      'player:killed',
+      ({ killerId, killerKills, victimId, victimDeaths, spawnPosition }) => {
+        if (killerId === socket.id) {
+          setStats((prev) => ({ ...prev, kills: killerKills }));
+        }
+        if (victimId === socket.id) {
+          setStats((prev) => ({ ...prev, hp: 100, deaths: victimDeaths }));
+          setDeathFade(true);
+          setTimeout(() => setDeathFade(false), 900);
+        } else if (spawnPosition) {
+          setRemotePlayers((prev) =>
+            prev[victimId]
+              ? {
+                ...prev,
+                [victimId]: {
+                  ...prev[victimId],
+                  position: spawnPosition,
+                  velocity: [0, 0, 0],
+                  respawnAt: performance.now(),
+                },
+              }
+              : prev
+          );
+        }
       }
-      if (victimId === socket.id) {
-        setStats((prev) => ({ ...prev, hp: 100, deaths: victimDeaths }));
-      }
-    });
+    );
 
     socket.on('prop:added', (pr: DbPropPayload) => {
       appendRemoteObject(mapDbProp(pr));
@@ -397,7 +445,6 @@ export function App(): ReactElement {
     });
 
     return () => {
-      socket.off('connect', onConnect);
       socket.off('world:init');
       socket.off('player:joined');
       socket.off('player:moved');
@@ -440,27 +487,55 @@ export function App(): ReactElement {
     setBullets((prev) => prev.filter((b) => b.id !== id));
   }, []);
 
+  const handleLogout = useCallback(() => {
+    logoutPlayer();
+    setRemotePlayers({});
+    setBullets([]);
+    setAuthUser(null);
+  }, []);
+
+  if (!authUser) {
+    return (
+      <AuthScreen
+        onAuthenticated={(token, user) => {
+          setStats((prev) => ({
+            ...prev,
+            kills: user.kills,
+            deaths: user.deaths,
+          }));
+          setAuthUser(user);
+          connectSocketWithToken(token);
+        }}
+      />
+    );
+  }
+
   return (
     <>
       <SpawnMenu onAdd={handleAddInFront} count={myCount} />
 
       <div
+        onPointerDown={(e) => e.stopPropagation()}
         style={{
           position: 'fixed',
-          top: 16,
-          right: 16,
-          zIndex: 20,
-          padding: '8px 14px',
+          top: 10,
+          right: 'max(12px, env(safe-area-inset-right))',
+          zIndex: 25,
+          padding: '6px 12px',
           background: 'rgba(15, 23, 42, 0.88)',
           border: '1px solid #334155',
-          borderRadius: 8,
+          borderRadius: 999,
           color: '#f8fafc',
           fontFamily: 'system-ui, sans-serif',
-          fontSize: '0.85rem',
+          fontSize: '0.8rem',
           display: 'flex',
-          gap: 14,
+          alignItems: 'center',
+          gap: 12,
         }}
       >
+        <span style={{ color: '#38bdf8', fontWeight: 700 }}>
+          {authUser.username}
+        </span>
         <span>
           HP: <strong style={{ color: '#22c55e' }}>{stats.hp}</strong>
         </span>
@@ -470,6 +545,25 @@ export function App(): ReactElement {
         <span>
           Deaths: <strong>{stats.deaths}</strong>
         </span>
+        <button
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            handleLogout();
+          }}
+          style={{
+            background: 'rgba(239, 68, 68, 0.2)',
+            border: '1px solid rgba(248, 113, 113, 0.45)',
+            color: '#fca5a5',
+            borderRadius: 999,
+            padding: '2px 8px',
+            fontSize: '0.7rem',
+            fontWeight: 700,
+            cursor: 'pointer',
+            touchAction: 'manipulation',
+          }}
+        >
+          Exit
+        </button>
       </div>
 
       <WeaponBar
@@ -487,7 +581,50 @@ export function App(): ReactElement {
         onShoot={() => mobileActionsRef.current.shoot()}
       />
 
-      <Canvas shadows dpr={[1, 2]} camera={{ position: [0, 8, 12], fov: 50 }}>
+      {/* Death & Respawn Screen Fade Overlay */}
+      <div
+        style={{
+          position: 'fixed',
+          inset: 0,
+          zIndex: 60,
+          pointerEvents: 'none',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          background:
+            'radial-gradient(circle, rgba(127, 29, 29, 0.55) 0%, rgba(9, 13, 22, 0.96) 85%)',
+          opacity: deathFade ? 1 : 0,
+          transition: deathFade ? 'opacity 0.15s ease-in' : 'opacity 0.75s ease-out',
+          fontFamily: 'system-ui, sans-serif',
+        }}
+      >
+        <div style={{ textAlign: 'center' }}>
+          <div
+            style={{
+              fontSize: '1.8rem',
+              fontWeight: 900,
+              letterSpacing: '0.12em',
+              color: '#fca5a5',
+              textShadow: '0 0 20px rgba(239, 68, 68, 0.8)',
+            }}
+          >
+            ELIMINATED
+          </div>
+          <div
+            style={{
+              marginTop: 6,
+              fontSize: '0.85rem',
+              fontWeight: 700,
+              color: '#cbd5e1',
+              letterSpacing: '0.06em',
+            }}
+          >
+            RESPAWNING AT BASE...
+          </div>
+        </div>
+      </div>
+
+      <Canvas shadows dpr={[1, 1.5]} camera={{ position: [0, 8, 12], fov: 50 }}>
         <color attach="background" args={['#090d16']} />
 
         <ambientLight intensity={0.45} />
@@ -495,7 +632,7 @@ export function App(): ReactElement {
           position={[30, 50, 25]}
           intensity={1.6}
           castShadow
-          shadow-mapSize={[2048, 2048]}
+          shadow-mapSize={[1024, 1024]}
           shadow-camera-left={-85}
           shadow-camera-right={85}
           shadow-camera-top={85}

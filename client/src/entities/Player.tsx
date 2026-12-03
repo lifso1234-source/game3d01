@@ -162,7 +162,61 @@ export function Player({
     };
   }, [onReload, onSelectWeapon, triggerJump, triggerShoot]);
 
-  useFrame(() => {
+  const knockbackVel = useRef(new THREE.Vector3(0, 0, 0));
+
+  useEffect(() => {
+    const onHp = ({
+      socketId,
+      knockback,
+    }: {
+      socketId: string;
+      hp: number;
+      knockback?: [number, number, number];
+    }) => {
+      if (socketId === socket.id && knockback) {
+        knockbackVel.current.set(knockback[0], knockback[1], knockback[2]);
+      }
+    };
+
+    const onKilled = ({
+      victimId,
+      spawnPosition,
+    }: {
+      victimId: string;
+      spawnPosition?: [number, number, number];
+      knockback?: [number, number, number];
+    }) => {
+      if (victimId !== socket.id) return;
+
+      const target = spawnPosition ?? [0, 2, 0];
+      knockbackVel.current.set(0, 0, 0);
+      jumpQueued.current = false;
+
+      if (bodyRef.current) {
+        bodyRef.current.setTranslation(
+          { x: target[0], y: target[1], z: target[2] },
+          true
+        );
+        bodyRef.current.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        bodyRef.current.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      }
+
+      socket.emit('player:move', {
+        position: target,
+        velocity: [0, 0, 0],
+        rotationY: 0,
+      });
+    };
+
+    socket.on('player:hp', onHp);
+    socket.on('player:killed', onKilled);
+    return () => {
+      socket.off('player:hp', onHp);
+      socket.off('player:killed', onKilled);
+    };
+  }, []);
+
+  useFrame((_state, delta) => {
     const body = bodyRef.current;
     if (!body) return;
 
@@ -206,7 +260,6 @@ export function Player({
       meshRef.current.rotation.y = targetRotY;
     }
 
-    // 4. Apply jump and camera-relative velocity
     const vel = body.linvel();
     let nextY = vel.y;
 
@@ -216,14 +269,25 @@ export function Player({
       jumpQueued.current = false;
     }
 
+    // Apply upward knockback pop if hit
+    if (knockbackVel.current.y > 0.1) {
+      nextY = Math.max(nextY, knockbackVel.current.y);
+      isGrounded.current = false;
+      knockbackVel.current.y = 0;
+    }
+
     body.setLinvel(
       {
-        x: moveX * MOVE_SPEED,
+        x: moveX * MOVE_SPEED + knockbackVel.current.x,
         y: nextY,
-        z: moveZ * MOVE_SPEED,
+        z: moveZ * MOVE_SPEED + knockbackVel.current.z,
       },
       true
     );
+
+    // Smoothly decay horizontal knockback impulse
+    knockbackVel.current.x *= Math.exp(-10 * delta);
+    knockbackVel.current.z *= Math.exp(-10 * delta);
 
     // 5. Sync transform ref for shooting & building in front of player
     playerTransformRef.current = {

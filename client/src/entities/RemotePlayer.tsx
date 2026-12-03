@@ -10,6 +10,7 @@ export interface RemotePlayerData {
   rotationY: number;
   color: string;
   weaponId?: number;
+  respawnAt?: number;
 }
 
 export function RemotePlayer({ data }: { data: RemotePlayerData }) {
@@ -21,13 +22,55 @@ export function RemotePlayer({ data }: { data: RemotePlayerData }) {
   const targetVel = useRef(new THREE.Vector3(...(data.velocity ?? [0, 0, 0])));
   const targetRotY = useRef(data.rotationY);
 
+  const bodyMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
+  const visorMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
+
+  useEffect(() => {
+    if (!data.respawnAt) return;
+    currentPos.current.set(...data.position);
+    targetPos.current.set(...data.position);
+    targetVel.current.set(0, 0, 0);
+  }, [data.respawnAt]);
+
   useEffect(() => {
     targetPos.current.set(...data.position);
     targetVel.current.set(...(data.velocity ?? [0, 0, 0]));
     targetRotY.current = data.rotationY;
   }, [data.position, data.velocity, data.rotationY]);
 
+  useEffect(() => {
+    if (!data.respawnAt) return;
+    currentPos.current.set(...data.position);
+    targetPos.current.set(...data.position);
+    targetVel.current.set(0, 0, 0);
+
+    if (bodyRef.current) {
+      bodyRef.current.setNextKinematicTranslation({
+        x: data.position[0],
+        y: data.position[1],
+        z: data.position[2],
+      });
+    }
+  }, [data.respawnAt, data.position]);
+
   useFrame((_state, delta) => {
+    const elapsedRespawn = data.respawnAt
+      ? performance.now() - data.respawnAt
+      : Infinity;
+    const opacity =
+      elapsedRespawn < 800
+        ? Math.min(1, Math.max(0.08, elapsedRespawn / 800))
+        : 1;
+
+    if (bodyMatRef.current) {
+      bodyMatRef.current.transparent = opacity < 1;
+      bodyMatRef.current.opacity = opacity;
+    }
+    if (visorMatRef.current) {
+      visorMatRef.current.transparent = opacity < 1;
+      visorMatRef.current.opacity = opacity;
+    }
+
     const dt = Math.min(delta, 0.05);
 
     // Dead reckoning: predict jump/fall arc between network packets

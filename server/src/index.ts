@@ -1,16 +1,23 @@
 import "reflect-metadata";
+import dotenv from "dotenv";
+dotenv.config();
+
 import express from "express";
 import http from "http";
 import cors from "cors";
+import jwt from "jsonwebtoken";
 import { Server } from "socket.io";
 import { AppDataSource } from "./data-source";
 import { PlayerRecord } from "./entities/PlayerRecord";
 import { SavedProp } from "./entities/SavedProp";
 import { Weapon } from "./entities/Weapon";
 
-import "reflect-metadata";
-import dotenv from "dotenv";
-dotenv.config();
+const JWT_SECRET = process.env.JWT_SECRET || "13447ca7767876ef89fff1c2fc13a49d";
+
+interface SocketJwtPayload {
+  userId: number;
+  username: string;
+}
 
 interface LivePlayer {
   socketId: string;
@@ -19,6 +26,7 @@ interface LivePlayer {
   rotationY: number;
   hp: number;
   weaponId: number;
+  respawnLockUntil?: number;
 }
 
 interface SyncedTransform {
@@ -49,8 +57,24 @@ const DEFAULT_WEAPONS: Array<{
   { id: 3, name: "Bazooka", damage: 75, cooldown: 1600, ammo: 3 },
 ];
 
+const SPAWN_POINTS: Array<[number, number, number]> = [
+  [0, 2, 0],
+  [18, 2, 18],
+  [-18, 2, 18],
+  [18, 2, -18],
+  [-18, 2, -18],
+];
+
 const MAX_MESHES_PER_PLAYER = 5;
 const MESH_TTL_MS = 5000;
+
+function sanitizeUsername(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  return raw
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, "")
+    .slice(0, 20);
+}
 
 async function bootstrap(): Promise<void> {
   await AppDataSource.initialize();
@@ -73,83 +97,160 @@ async function bootstrap(): Promise<void> {
   app.use(cors());
   app.use(express.json());
 
+  const livePlayers = new Map<string, LivePlayer>();
+  const activePropsByPlayer = new Map<string, Set<string>>();
+
+  // Name-only entry: auto-creates new player in DB or loads existing K/D stats
+  app.post("/auth/enter", async (req, res) => {
+    try {
+      const username = sanitizeUsername(req.body?.username);
+
+      if (username.length < 2) {
+        return res.status(400).json({
+          error: "Name must be 2–20 characters (letters, numbers, _ or -).",
+        });
+      }
+
+      // Prevent duplicate active sessions with the same name
+      for (const active of livePlayers.values()) {
+        if (active.dbRecord.username.toLowerCase() === username.toLowerCase()) {
+          return res
+            .status(409)
+            .json({ error: "That name is currently online." });
+        }
+      }
+
+      const randomColor =
+        PLAYER_COLORS[Math.floor(Math.random() * PLAYER_COLORS.length)];
+
+      await playerRepo
+        .createQueryBuilder()
+        .insert()
+        .into(PlayerRecord)
+        .values({ username, color: randomColor, kills: 0, deaths: 0 })
+        .orIgnore()
+        .execute();
+
+      const record = await playerRepo.findOneByOrFail({ username });
+
+      const token = jwt.sign(
+        {
+          userId: Number(record.id),
+          username: record.username,
+        } satisfies SocketJwtPayload,
+        JWT_SECRET,
+        { expiresIn: "24h" },
+      );
+
+      return res.json({
+        token,
+        user: {
+          id: record.id,
+          username: record.username,
+          kills: record.kills,
+          deaths: record.deaths,
+        },
+      });
+    } catch (err) {
+      console.error("Auth enter error:", err);
+      return res.status(500).json({ error: "Failed to join arena." });
+    }
+  });
+
   app.get("/health", (_req, res) => {
     res.json({ status: "ok", players: livePlayers.size });
   });
 
   const server = http.createServer(app);
   const io = new Server(server, {
+    transports: ["websocket"],
     cors: {
       origin: "*",
       methods: ["GET", "POST"],
     },
   });
 
-  const livePlayers = new Map<string, LivePlayer>();
-  const activePropsByPlayer = new Map<string, Set<string>>();
+  // Verify JWT once at WebSocket handshake (zero overhead during 25Hz gameplay)
+  io.use((socket, next) => {
+    const token = socket.handshake.auth?.token;
+    if (typeof token !== "string" || !token) {
+      return next(new Error("Unauthorized: missing token"));
+    }
+
+    try {
+      const decoded = jwt.verify(token, JWT_SECRET) as SocketJwtPayload;
+      socket.data.userId = decoded.userId;
+      socket.data.username = decoded.username;
+      next();
+    } catch {
+      next(new Error("Unauthorized: invalid or expired token"));
+    }
+  });
 
   io.on("connection", (socket) => {
-    socket.on("player:join", async (rawUsername: string) => {
-      const username =
-        typeof rawUsername === "string" && rawUsername.trim().length > 0
-          ? rawUsername.trim().slice(0, 32)
-          : `Player_${Math.floor(Math.random() * 900 + 100)}`;
+    socket.on("player:join", async () => {
+      try {
+        const username: string = socket.data.username;
 
-      let dbRecord = await playerRepo.findOne({ where: { username } });
-      if (!dbRecord) {
-        const randomColor =
-          PLAYER_COLORS[Math.floor(Math.random() * PLAYER_COLORS.length)];
-        dbRecord = playerRepo.create({
-          username,
-          color: randomColor,
-          kills: 0,
-          deaths: 0,
+        let dbRecord = await playerRepo.findOne({ where: { username } });
+        if (!dbRecord) {
+          const randomColor =
+            PLAYER_COLORS[Math.floor(Math.random() * PLAYER_COLORS.length)];
+          dbRecord = playerRepo.create({
+            username,
+            color: randomColor,
+            kills: 0,
+            deaths: 0,
+          });
+          dbRecord = await playerRepo.save(dbRecord);
+        }
+
+        const livePlayer: LivePlayer = {
+          socketId: socket.id,
+          dbRecord,
+          position: [0, 2, 0],
+          rotationY: 0,
+          hp: 100,
+          weaponId: 1,
+        };
+
+        livePlayers.set(socket.id, livePlayer);
+
+        const savedProps = await propRepo.find();
+        const allWeapons = await weaponRepo.find({ order: { id: "ASC" } });
+
+        socket.emit("world:init", {
+          self: {
+            socketId: socket.id,
+            username: dbRecord.username,
+            color: dbRecord.color,
+            hp: livePlayer.hp,
+            kills: dbRecord.kills,
+            deaths: dbRecord.deaths,
+          },
+          players: Array.from(livePlayers.values()).map((p) => ({
+            socketId: p.socketId,
+            username: p.dbRecord.username,
+            color: p.dbRecord.color,
+            position: p.position,
+            rotationY: p.rotationY,
+            weaponId: p.weaponId,
+          })),
+          props: savedProps,
+          weapons: allWeapons,
         });
-        dbRecord = await playerRepo.save(dbRecord);
-      }
 
-      const livePlayer: LivePlayer = {
-        socketId: socket.id,
-        dbRecord,
-        position: [0, 2, 0],
-        rotationY: 0,
-        hp: 100,
-        weaponId: 1,
-      };
-      livePlayers.set(socket.id, livePlayer);
-
-      const savedProps = await propRepo.find();
-      const allWeapons = await weaponRepo.find({ order: { id: "ASC" } });
-
-      socket.emit("world:init", {
-        self: {
+        socket.broadcast.emit("player:joined", {
           socketId: socket.id,
           username: dbRecord.username,
           color: dbRecord.color,
-          hp: livePlayer.hp,
-          kills: dbRecord.kills,
-          deaths: dbRecord.deaths,
-        },
-        players: Array.from(livePlayers.values()).map((p) => ({
-          socketId: p.socketId,
-          username: p.dbRecord.username,
-          color: p.dbRecord.color,
-          position: p.position,
-          rotationY: p.rotationY,
-          weaponId: p.weaponId,
-        })),
-        props: savedProps,
-        weapons: allWeapons,
-      });
-
-      socket.broadcast.emit("player:joined", {
-        socketId: socket.id,
-        username: dbRecord.username,
-        color: dbRecord.color,
-        position: livePlayer.position,
-        rotationY: livePlayer.rotationY,
-        weaponId: livePlayer.weaponId,
-      });
+          position: livePlayer.position,
+          rotationY: livePlayer.rotationY,
+          weaponId: livePlayer.weaponId,
+        });
+      } catch (err) {
+        console.error("player:join error:", err);
+      }
     });
 
     socket.on(
@@ -165,6 +266,11 @@ async function bootstrap(): Promise<void> {
       }) => {
         const player = livePlayers.get(socket.id);
         if (!player) return;
+
+        // Ignore in-flight pre-death movement packets right after a respawn
+        if (player.respawnLockUntil && Date.now() < player.respawnLockUntil) {
+          return;
+        }
 
         player.position = position;
         player.rotationY = rotationY;
@@ -216,9 +322,11 @@ async function bootstrap(): Promise<void> {
       async ({
         targetSocketId,
         weaponId,
+        knockbackDir,
       }: {
         targetSocketId: string;
         weaponId: number;
+        knockbackDir?: [number, number];
       }) => {
         if (targetSocketId === socket.id) return;
 
@@ -229,6 +337,16 @@ async function bootstrap(): Promise<void> {
         const weapon = weaponMap.get(weaponId);
         const damage = weapon ? weapon.damage : 20;
 
+        // Knockback force per weapon: Pistol = 9, Shotgun = 16, Bazooka = 24
+        const knockbackStrength = weaponId === 3 ? 24 : weaponId === 2 ? 16 : 9;
+        const dirX = Array.isArray(knockbackDir) ? knockbackDir[0] : 0;
+        const dirZ = Array.isArray(knockbackDir) ? knockbackDir[1] : 0;
+        const knockback: [number, number, number] = [
+          dirX * knockbackStrength,
+          weaponId === 3 ? 7.5 : 4.0,
+          dirZ * knockbackStrength,
+        ];
+
         victim.hp = Math.max(0, victim.hp - damage);
 
         if (victim.hp === 0) {
@@ -236,19 +354,48 @@ async function bootstrap(): Promise<void> {
           victim.dbRecord.deaths += 1;
           victim.hp = 100;
 
-          await playerRepo.save(attacker.dbRecord);
-          await playerRepo.save(victim.dbRecord);
+          const spawnPosition =
+            SPAWN_POINTS[Math.floor(Math.random() * SPAWN_POINTS.length)];
+          victim.position = spawnPosition;
+
+          if (victim.hp === 0) {
+          attacker.dbRecord.kills += 1;
+          victim.dbRecord.deaths += 1;
+          victim.hp = 100;
+
+          const spawnPosition =
+            SPAWN_POINTS[Math.floor(Math.random() * SPAWN_POINTS.length)];
+          victim.position = spawnPosition;
+          victim.respawnLockUntil = Date.now() + 250;
+
+          // Broadcast kill & respawn immediately (0ms DB wait)
+          io.emit("player:killed", {
+            killerId: socket.id,
+            killerKills: attacker.dbRecord.kills,
+            victimId: targetSocketId,
+            victimDeaths: victim.dbRecord.deaths,
+            spawnPosition,
+          });
+
+          // Persist K/D to Supabase asynchronously in the background
+          Promise.all([
+            playerRepo.save(attacker.dbRecord),
+            playerRepo.save(victim.dbRecord),
+          ]).catch((err) => console.error("Failed to save K/D stats:", err));
+        }
 
           io.emit("player:killed", {
             killerId: socket.id,
             killerKills: attacker.dbRecord.kills,
             victimId: targetSocketId,
             victimDeaths: victim.dbRecord.deaths,
+            spawnPosition,
           });
         } else {
           io.emit("player:hp", {
             socketId: targetSocketId,
             hp: victim.hp,
+            knockback,
           });
         }
       },

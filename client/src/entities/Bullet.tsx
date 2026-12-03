@@ -1,6 +1,11 @@
-import { useEffect, useMemo, useRef } from 'react';
-import { RigidBody } from '@react-three/rapier';
-import * as THREE from 'three';
+import { useEffect, useRef } from 'react';
+import { ActiveCollisionTypes } from '@dimforge/rapier3d-compat';
+import {
+  BallCollider,
+  RigidBody,
+  type RapierRigidBody,
+  type IntersectionEnterPayload,
+} from '@react-three/rapier';
 import { socket } from '../network/socket';
 
 interface BulletProps {
@@ -12,90 +17,95 @@ interface BulletProps {
   onExpire: (id: number) => void;
 }
 
-export function Bullet({ id, ownerId, weaponId, position, velocity, onExpire }: BulletProps) {
-  const expiredRef = useRef(false);
+export function Bullet({
+  id,
+  ownerId,
+  weaponId,
+  position,
+  velocity,
+  onExpire,
+}: BulletProps) {
+  const bodyRef = useRef<RapierRigidBody | null>(null);
+  const consumedRef = useRef(false);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      if (!expiredRef.current) {
-        expiredRef.current = true;
-        onExpire(id);
-      }
-    }, 2500);
+    if (bodyRef.current) {
+      bodyRef.current.setLinvel(
+        { x: velocity[0], y: velocity[1], z: velocity[2] },
+        true
+      );
+    }
+    const timer = setTimeout(() => onExpire(id), 2200);
     return () => clearTimeout(timer);
-  }, [id, onExpire]);
+  }, [id, velocity, onExpire]);
 
-  // Orient the tracer bolt along its velocity vector
-  const rotation = useMemo<[number, number, number]>(() => {
-    const dir = new THREE.Vector3(...velocity).normalize();
-    const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
-    const euler = new THREE.Euler().setFromQuaternion(quat);
-    return [euler.x, euler.y, euler.z];
-  }, [velocity]);
+  const handleIntersection = (payload: IntersectionEnterPayload) => {
+    if (consumedRef.current) return;
 
-  const isBazooka = weaponId === 3;
-  const isShotgun = weaponId === 2;
+    const localId = socket.id ?? 'local';
+    const hitName = payload.other.rigidBodyObject?.name;
 
-  const radius = isBazooka ? 0.35 : isShotgun ? 0.16 : 0.2;
-  const length = isBazooka ? 1.4 : isShotgun ? 0.8 : 1.1;
-  const color = isBazooka ? '#ff3b30' : isShotgun ? '#ff9500' : '#fde047';
-  const knockbackMultiplier = isBazooka ? 5.0 : isShotgun ? 1.4 : 2.0;
+    // Ignore hitting the shooter's own body
+    if (hitName === 'local-player' && ownerId === localId) {
+      return;
+    }
+
+    // Check RemotePlayer's userData.socketId
+    const userData = (payload.other.rigidBody?.userData ??
+      payload.other.rigidBodyObject?.userData) as
+      | { socketId?: string }
+      | undefined;
+
+    if (userData?.socketId) {
+      if (userData.socketId === ownerId) return;
+
+      consumedRef.current = true;
+
+      if (ownerId === localId) {
+        const horizLen = Math.hypot(velocity[0], velocity[2]) || 1;
+        socket.emit('player:hit', {
+          targetSocketId: userData.socketId,
+          weaponId,
+          knockbackDir: [velocity[0] / horizLen, velocity[2] / horizLen],
+        });
+      }
+
+      onExpire(id);
+      return;
+    }
+
+    // Ignore hitting other bullets
+    if (hitName === 'bullet') return;
+
+    // Otherwise hit wall, floor, or prop
+    consumedRef.current = true;
+    onExpire(id);
+  };
 
   return (
     <RigidBody
+      ref={bodyRef}
       name="bullet"
-      position={position}
-      linearVelocity={velocity}
-      density={isBazooka ? 60 : 20}
+      type="dynamic"
       gravityScale={0}
-      ccd
-      onCollisionEnter={({ other }) => {
-        if (expiredRef.current) return;
-        const hitName = other.rigidBodyObject?.name ?? '';
-
-        // Never self-destruct on the shooter or another bullet
-        if (
-          hitName === 'player' ||
-          hitName === 'bullet' ||
-          hitName === `remote-player-${ownerId}`
-        ) {
-          return;
-        }
-
-        if (ownerId === socket.id && hitName.startsWith('remote-player-')) {
-          const targetId = hitName.replace('remote-player-', '');
-          socket.emit('player:hit', { targetSocketId: targetId, weaponId });
-        }
-
-        if (other.rigidBody && hitName !== 'fixed-wall') {
-          other.rigidBody.wakeUp();
-          other.rigidBody.applyImpulse(
-            {
-              x: velocity[0] * knockbackMultiplier,
-              y: isBazooka ? 7 : 3,
-              z: velocity[2] * knockbackMultiplier,
-            },
-            true
-          );
-        }
-
-        expiredRef.current = true;
-        onExpire(id);
-      }}
+      ccd={true}
+      position={position}
+      colliders={false}
     >
-      <group rotation={rotation}>
-        {/* Glowing outer plasma tracer */}
-        <mesh>
-          <capsuleGeometry args={[radius, length, 8, 12]} />
-          <meshBasicMaterial color={color} toneMapped={false} />
-        </mesh>
-
-        {/* White-hot inner core */}
-        <mesh>
-          <capsuleGeometry args={[radius * 0.45, length * 0.85, 6, 8]} />
-          <meshBasicMaterial color="#ffffff" toneMapped={false} />
-        </mesh>
-      </group>
+      <BallCollider
+        args={[weaponId === 3 ? 0.32 : 0.22]}
+        sensor
+        activeCollisionTypes={ActiveCollisionTypes.ALL}
+        onIntersectionEnter={handleIntersection}
+      />
+      <mesh>
+        <sphereGeometry args={[weaponId === 3 ? 0.24 : 0.13, 10, 10]} />
+        <meshStandardMaterial
+          color={weaponId === 3 ? '#ef4444' : weaponId === 2 ? '#f59e0b' : '#38bdf8'}
+          emissive={weaponId === 3 ? '#dc2626' : '#0284c7'}
+          emissiveIntensity={1.5}
+        />
+      </mesh>
     </RigidBody>
   );
 }

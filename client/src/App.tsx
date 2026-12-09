@@ -1,7 +1,6 @@
 import {
   useCallback,
   useRef,
-  type MutableRefObject,
   type ReactElement,
 } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
@@ -29,8 +28,8 @@ function PhysicsObjectsSync({
   bodiesRef,
   remoteUpdatesRef,
 }: {
-  bodiesRef: MutableRefObject<BodyMap>;
-  remoteUpdatesRef: MutableRefObject<UpdateMap>;
+  bodiesRef: { current: BodyMap };
+  remoteUpdatesRef: { current: UpdateMap };
 }): null {
   const lastBroadcast = useRef(0);
 
@@ -114,6 +113,7 @@ export function App(): ReactElement {
   const spawnClampRef = useRef<
     ((maxDist: number, halfDepth: number) => number | null) | null
   >(null);
+  const lastBuildAtRef = useRef(0);
 
   const mobileInputRef = useRef<MobileInputState>({ moveX: 0, moveY: 0 });
   const mobileActionsRef = useRef<{ jump: () => void; shoot: () => void }>({
@@ -180,6 +180,10 @@ export function App(): ReactElement {
 
   const handleAddInFront = useCallback(
     (config: Omit<SpawnConfig, 'position' | 'rotationY'>) => {
+      const now = performance.now();
+      if (now - lastBuildAtRef.current < 250) return;
+      lastBuildAtRef.current = now;
+
       const { position: p, direction: d } = playerTransformRef.current;
       const desiredOffset = (2.2 + config.size * 0.6) * 2;
       const rotationY = Math.atan2(d[0], d[2]);

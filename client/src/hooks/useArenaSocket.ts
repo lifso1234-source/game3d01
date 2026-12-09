@@ -416,8 +416,14 @@ export function useArenaSocket({
       }
     };
 
-    const onPropAdded = (pr: DbPropPayload) => appendRemoteObject(mapDbProp(pr));
-    const onPropRemoved = (id: string) => removeObject(id);
+const onPropAdded = (pr: DbPropPayload) => appendRemoteObject(mapDbProp(pr));
+    const onPropRemoved = (id: string) => {
+      removeObject(id);
+      const localPrefix = socket.id ? `${socket.id.slice(0, 8)}_` : '';
+      if (localPrefix && id.startsWith(localPrefix)) {
+        removeObject(id.slice(localPrefix.length));
+      }
+    };
     const onPropCleared = () => replaceAllObjects([]);
 
     const onPlayerLeft = (socketId: string) => {

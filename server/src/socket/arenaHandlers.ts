@@ -86,8 +86,8 @@ export function registerArenaHandlers(
         dbRecord = await playerRepo.save(dbRecord);
       }
 
-      const rawLoadout =
-        payload?.loadoutIds ?? pendingLoadouts.get(socket.id) ?? [1, 2, 3];
+      const rawLoadout = payload?.loadoutIds ??
+        pendingLoadouts.get(socket.id) ?? [1, 2, 3];
       pendingLoadouts.delete(socket.id);
       const loadoutIds = parseValidLoadout(rawLoadout, weaponMap);
 
@@ -221,12 +221,21 @@ export function registerArenaHandlers(
     const player = livePlayers.get(socket.id);
     if (!player || typeof weaponId !== "number") return;
     if (!player.loadoutIds.includes(weaponId)) return;
-    if (!Array.isArray(projectiles) || projectiles.length === 0 || projectiles.length > 8) {
+    if (
+      !Array.isArray(projectiles) ||
+      projectiles.length === 0 ||
+      projectiles.length > 8
+    ) {
       return;
     }
 
     const validProjectiles = projectiles.filter(
-      (p): p is { position: [number, number, number]; velocity: [number, number, number] } =>
+      (
+        p,
+      ): p is {
+        position: [number, number, number];
+        velocity: [number, number, number];
+      } =>
         Boolean(p) &&
         typeof p === "object" &&
         isFiniteVec3((p as { position?: unknown }).position) &&
@@ -261,7 +270,8 @@ export function registerArenaHandlers(
       knockbackDir?: unknown;
     };
 
-    if (typeof targetSocketId !== "string" || targetSocketId === socket.id) return;
+    if (typeof targetSocketId !== "string" || targetSocketId === socket.id)
+      return;
     if (typeof weaponId !== "number") return;
 
     const attacker = livePlayers.get(socket.id);
@@ -318,12 +328,16 @@ export function registerArenaHandlers(
     if (!rawProp || typeof rawProp !== "object") return;
     const p = rawProp as Record<string, unknown>;
 
-    if (typeof p.id !== "string" || p.id.length === 0 || p.id.length > 64) return;
+    if (typeof p.id !== "string" || p.id.length === 0 || p.id.length > 64)
+      return;
     if (typeof p.shape !== "string" || !VALID_SHAPES.has(p.shape)) return;
     if (
-      typeof p.posX !== "number" || !Number.isFinite(p.posX) ||
-      typeof p.posY !== "number" || !Number.isFinite(p.posY) ||
-      typeof p.posZ !== "number" || !Number.isFinite(p.posZ)
+      typeof p.posX !== "number" ||
+      !Number.isFinite(p.posX) ||
+      typeof p.posY !== "number" ||
+      !Number.isFinite(p.posY) ||
+      typeof p.posZ !== "number" ||
+      !Number.isFinite(p.posZ)
     ) {
       return;
     }
@@ -389,7 +403,8 @@ export function registerArenaHandlers(
   });
 
   socket.on("world:syncObjects", (updates: unknown) => {
-    if (!Array.isArray(updates) || updates.length === 0 || updates.length > 50) return;
+    if (!Array.isArray(updates) || updates.length === 0 || updates.length > 50)
+      return;
     const validUpdates = updates.filter(
       (u): u is SyncedTransform =>
         Boolean(u) &&

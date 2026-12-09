@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type PointerEvent, type ReactElement } from 'react';
 import type { ShapeType, SpawnConfig } from '../hooks/useSpawnedObjects';
 
 interface SpawnMenuProps {
@@ -12,7 +12,7 @@ const FIXED_DENSITY = 1.6;
 const IS_MOVABLE = true;
 const DISTINCT_MESH_COLOR = '#e879f9';
 
-function ShapeIcon({ shape, size }: { shape: ShapeType; size: number }) {
+function ShapeIcon({ shape, size }: { shape: ShapeType; size: number }): ReactElement {
   switch (shape) {
     case 'ramp':
       return (
@@ -55,7 +55,7 @@ const SHAPES: { type: ShapeType; label: string; title: string }[] = [
   { type: 'tetrapod', label: 'Cross', title: '3D Quay Tetrapod' },
 ];
 
-export function SpawnMenu({ onAdd, count }: SpawnMenuProps) {
+export function SpawnMenu({ onAdd, count }: SpawnMenuProps): ReactElement {
   const [isCompact, setIsCompact] = useState(
     () => window.innerWidth <= 950 || window.innerHeight <= 520
   );
@@ -72,7 +72,7 @@ export function SpawnMenu({ onAdd, count }: SpawnMenuProps) {
   const btnH = isCompact ? 38 : 54;
 
   const handleSpawn = (
-    e: React.PointerEvent<HTMLButtonElement>,
+    e: PointerEvent<HTMLButtonElement>,
     shape: ShapeType
   ) => {
     e.stopPropagation();

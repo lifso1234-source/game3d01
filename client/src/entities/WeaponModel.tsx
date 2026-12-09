@@ -1,7 +1,6 @@
 import type { ReactElement } from 'react';
-import type { WeaponDesign } from '../types/weapon';
 
-export const DESIGN_COLORS: Record<WeaponDesign, string> = {
+export const DESIGN_COLORS: Record<string, string> = {
   'compact-cyan': '#38bdf8',
   'spread-orange': '#f97316',
   'heavy-red': '#ef4444',
@@ -10,7 +9,7 @@ export const DESIGN_COLORS: Record<WeaponDesign, string> = {
   'beam-magenta': '#e879f9',
 };
 
-export function WeaponModel({ design }: { design: WeaponDesign }): ReactElement {
+export function WeaponModel({ design }: { design: string }): ReactElement {
   const accent = DESIGN_COLORS[design] ?? '#38bdf8';
 
   switch (design) {

@@ -36,11 +36,3 @@ export const WEAPON_SIGHTS: Record<number, SightConfig> = {
 export function getSightConfig(weaponId: number): SightConfig {
   return WEAPON_SIGHTS[weaponId] ?? WEAPON_SIGHTS[1];
 }
-
-export type WeaponDesign =
-  | 'compact-cyan'
-  | 'spread-orange'
-  | 'heavy-red'
-  | 'rapid-yellow'
-  | 'long-teal'
-  | 'beam-magenta';

@@ -1,0 +1,250 @@
+import { useEffect, useRef, type MutableRefObject } from 'react';
+import { useFrame, useThree } from '@react-three/fiber';
+import { useRapier, type RapierRigidBody } from '@react-three/rapier';
+import * as THREE from 'three';
+import type { MobileInputState } from '../ui/MobileControls';
+import { socket } from '../network/socket';
+
+interface UsePlayerPhysicsParams {
+  bodyRef: { current: RapierRigidBody | null };
+  meshGroupRef: { current: THREE.Group | null };
+  keysPressed: { current: Set<string> };
+  yawRef: { current: number };
+  pitchRef: { current: number };
+  isGrounded: { current: boolean };
+  jumpQueued: { current: boolean };
+  knockbackVel: { current: THREE.Vector3 };
+  lastNetSync: { current: number };
+  voidDeathSentAt: { current: number };
+  mobileInputRef: { current: MobileInputState };
+  playerTransformRef: {
+    current: {
+      position: [number, number, number];
+      direction: [number, number, number];
+    };
+  };
+  spawnClampRef?: {
+    current: ((maxDist: number, halfDepth: number) => number | null) | null;
+  };
+  onFireWeapon: () => void;
+}
+
+const MOVE_SPEED = 9.5;
+const JUMP_FORCE = 8.2;
+const NET_SYNC_INTERVAL_MS = 40;
+
+export function usePlayerPhysics({
+  bodyRef,
+  meshGroupRef,
+  keysPressed,
+  yawRef,
+  pitchRef,
+  isGrounded,
+  jumpQueued,
+  knockbackVel,
+  lastNetSync,
+  voidDeathSentAt,
+  mobileInputRef,
+  playerTransformRef,
+  spawnClampRef,
+  onFireWeapon,
+}: UsePlayerPhysicsParams): void {
+  const { camera } = useThree();
+  const { rapier, world } = useRapier();
+
+  const forwardVec = useRef(new THREE.Vector3());
+  const rightVec = useRef(new THREE.Vector3());
+  const camTarget = useRef(new THREE.Vector3());
+  const camOffset = useRef(new THREE.Vector3());
+  const groundRayRef = useRef<InstanceType<typeof rapier.Ray> | null>(null);
+  const spawnRayRef = useRef<InstanceType<typeof rapier.Ray> | null>(null);
+
+  useEffect(() => {
+    if (!spawnClampRef) return;
+
+    spawnClampRef.current = (
+      maxDist: number,
+      halfDepth: number
+    ): number | null => {
+      const body = bodyRef.current;
+      if (!body) return maxDist;
+
+      if (!spawnRayRef.current) {
+        spawnRayRef.current = new rapier.Ray(
+          { x: 0, y: 0, z: 0 },
+          { x: 0, y: 0, z: -1 }
+        );
+      }
+
+      const pos = body.translation();
+      const yaw = yawRef.current;
+      const ray = spawnRayRef.current;
+      ray.origin.x = pos.x;
+      ray.origin.y = pos.y;
+      ray.origin.z = pos.z;
+      ray.dir.x = -Math.sin(yaw);
+      ray.dir.y = 0;
+      ray.dir.z = -Math.cos(yaw);
+
+      const hit = world.castRay(
+        ray,
+        maxDist + halfDepth,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        body
+      );
+
+      if (!hit) return maxDist;
+
+      const clampedDist = hit.timeOfImpact - halfDepth - 0.05;
+      if (clampedDist < 0.55 + halfDepth) return null;
+
+      return clampedDist;
+    };
+
+    return () => {
+      spawnClampRef.current = null;
+    };
+  }, [bodyRef, rapier, spawnClampRef, world, yawRef]);
+
+  useFrame((_state, delta) => {
+    const body = bodyRef.current;
+    if (!body) return;
+
+    const dt = Math.min(delta, 0.05);
+    const keys = keysPressed.current;
+    const yaw = yawRef.current;
+
+    if (keys.has('KeyE')) {
+      onFireWeapon();
+    }
+
+    forwardVec.current.set(-Math.sin(yaw), 0, -Math.cos(yaw));
+    rightVec.current.set(Math.cos(yaw), 0, -Math.sin(yaw));
+
+    let inputForward = mobileInputRef.current.moveY;
+    let inputRight = mobileInputRef.current.moveX;
+
+    if (keys.has('KeyW') || keys.has('ArrowUp')) inputForward += 1;
+    if (keys.has('KeyS') || keys.has('ArrowDown')) inputForward -= 1;
+    if (keys.has('KeyD') || keys.has('ArrowRight')) inputRight += 1;
+    if (keys.has('KeyA') || keys.has('ArrowLeft')) inputRight -= 1;
+
+    const inputLen = Math.hypot(inputForward, inputRight);
+    if (inputLen > 1) {
+      inputForward /= inputLen;
+      inputRight /= inputLen;
+    }
+
+    const moveX =
+      forwardVec.current.x * inputForward + rightVec.current.x * inputRight;
+    const moveZ =
+      forwardVec.current.z * inputForward + rightVec.current.z * inputRight;
+
+    const pos = body.translation();
+    const vel = body.linvel();
+    let nextY = vel.y;
+
+    if (!groundRayRef.current) {
+      groundRayRef.current = new rapier.Ray(
+        { x: 0, y: 0, z: 0 },
+        { x: 0, y: -1, z: 0 }
+      );
+    }
+
+    const gRay = groundRayRef.current;
+    gRay.origin.x = pos.x;
+    gRay.origin.y = pos.y;
+    gRay.origin.z = pos.z;
+
+    if (vel.y <= 0.15) {
+      const groundHit = world.castRay(
+        gRay,
+        0.62,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        body
+      );
+      isGrounded.current = groundHit !== null;
+    }
+
+    if (jumpQueued.current && isGrounded.current) {
+      nextY = JUMP_FORCE;
+      isGrounded.current = false;
+      jumpQueued.current = false;
+    }
+
+    if (knockbackVel.current.y > 0.1) {
+      nextY = Math.max(nextY, knockbackVel.current.y);
+      isGrounded.current = false;
+      knockbackVel.current.y = 0;
+    }
+
+    const finalVx = moveX * MOVE_SPEED + knockbackVel.current.x;
+    const finalVz = moveZ * MOVE_SPEED + knockbackVel.current.z;
+
+    body.setLinvel({ x: finalVx, y: nextY, z: finalVz }, true);
+
+    const decay = Math.exp(-10 * dt);
+    knockbackVel.current.x *= decay;
+    knockbackVel.current.z *= decay;
+
+    if (meshGroupRef.current) {
+      meshGroupRef.current.rotation.y = yaw;
+    }
+
+    const now = performance.now();
+    if (pos.y < -15) {
+      if (now - voidDeathSentAt.current > 1000) {
+        voidDeathSentAt.current = now;
+        socket.emit('player:move', {
+          position: [pos.x, pos.y, pos.z],
+          velocity: [0, 0, 0],
+          rotationY: yaw,
+        });
+      }
+      return;
+    }
+
+    playerTransformRef.current = {
+      position: [pos.x, pos.y, pos.z],
+      direction: [forwardVec.current.x, 0, forwardVec.current.z],
+    };
+
+    const camDist = 8.5;
+    const horizontalDist = camDist * Math.cos(pitchRef.current);
+    const verticalOffset = 2.2 + camDist * Math.sin(pitchRef.current);
+
+    camOffset.current.set(
+      Math.sin(yaw) * horizontalDist,
+      verticalOffset,
+      Math.cos(yaw) * horizontalDist
+    );
+
+    camTarget.current.set(pos.x, pos.y + 0.9, pos.z);
+    camera.lookAt(camTarget.current);
+    camTarget.current.add(camOffset.current);
+    camera.position.lerp(camTarget.current, 0.25);
+
+    if (now - lastNetSync.current >= NET_SYNC_INTERVAL_MS) {
+      lastNetSync.current = now;
+      socket.emit('player:move', {
+        position: [
+          Number(pos.x.toFixed(3)),
+          Number(pos.y.toFixed(3)),
+          Number(pos.z.toFixed(3)),
+        ],
+        velocity: [
+          Number(finalVx.toFixed(2)),
+          Number(nextY.toFixed(2)),
+          Number(finalVz.toFixed(2)),
+        ],
+        rotationY: Number(yaw.toFixed(3)),
+      });
+    }
+  });
+}

@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type MutableRefObject } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type MutableRefObject,
+  type ReactElement,
+} from 'react';
+import { VirtualJoystick } from './VirtualJoystick';
 
 export interface MobileInputState {
   moveX: number;
@@ -15,147 +22,47 @@ export function MobileControls({
   inputRef,
   onJump,
   onShoot,
-}: MobileControlsProps) {
+}: MobileControlsProps): ReactElement {
   const [isCompact, setIsCompact] = useState(
     () => window.innerWidth <= 950 || window.innerHeight <= 520
   );
-  const [knobPos, setKnobPos] = useState({ x: 0, y: 0 });
-  const [isJoystickActive, setIsJoystickActive] = useState(false);
   const [firePressed, setFirePressed] = useState(false);
   const [jumpPressed, setJumpPressed] = useState(false);
 
-  const touchIdRef = useRef<number | null>(null);
-  const baseCenterRef = useRef({ x: 0, y: 0 });
+  const onShootRef = useRef(onShoot);
+  useEffect(() => {
+    onShootRef.current = onShoot;
+  }, [onShoot]);
 
   useEffect(() => {
     const onResize = () =>
       setIsCompact(window.innerWidth <= 950 || window.innerHeight <= 520);
+
+    const onWindowBlur = () => {
+      setFirePressed(false);
+      setJumpPressed(false);
+    };
+
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('blur', onWindowBlur);
+    };
   }, []);
 
-  // Continuous fire while holding down the FIRE button (great for SMG)
   useEffect(() => {
     if (!firePressed) return;
     const interval = window.setInterval(() => {
-      onShoot();
+      onShootRef.current();
     }, 80);
     return () => window.clearInterval(interval);
-  }, [firePressed, onShoot]);
-
-  const baseSize = isCompact ? 96 : 120;
-  const knobSize = isCompact ? 38 : 48;
-  const maxRadius = baseSize * 0.36;
-
-  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
-    e.stopPropagation();
-    if (touchIdRef.current !== null) return;
-    const touch = e.changedTouches[0];
-    const rect = e.currentTarget.getBoundingClientRect();
-    touchIdRef.current = touch.identifier;
-    baseCenterRef.current = {
-      x: rect.left + rect.width / 2,
-      y: rect.top + rect.height / 2,
-    };
-    setIsJoystickActive(true);
-  };
-
-  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
-    e.stopPropagation();
-    if (touchIdRef.current === null) return;
-    for (let i = 0; i < e.changedTouches.length; i++) {
-      const touch = e.changedTouches[i];
-      if (touch.identifier === touchIdRef.current) {
-        const dx = touch.clientX - baseCenterRef.current.x;
-        const dy = touch.clientY - baseCenterRef.current.y;
-        const dist = Math.hypot(dx, dy);
-        const clamped = Math.min(dist, maxRadius);
-        const angle = Math.atan2(dy, dx);
-
-        const kx = Math.cos(angle) * clamped;
-        const ky = Math.sin(angle) * clamped;
-        setKnobPos({ x: kx, y: ky });
-
-        inputRef.current.moveX = kx / maxRadius;
-        inputRef.current.moveY = -ky / maxRadius;
-      }
-    }
-  };
-
-  const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
-    e.stopPropagation();
-    for (let i = 0; i < e.changedTouches.length; i++) {
-      if (e.changedTouches[i].identifier === touchIdRef.current) {
-        touchIdRef.current = null;
-        setKnobPos({ x: 0, y: 0 });
-        setIsJoystickActive(false);
-        inputRef.current.moveX = 0;
-        inputRef.current.moveY = 0;
-      }
-    }
-  };
+  }, [firePressed]);
 
   return (
     <>
-      {/* Left Thumb: Virtual Movement Joystick */}
-      <div
-        onPointerDown={(e) => e.stopPropagation()}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        onTouchCancel={handleTouchEnd}
-        style={{
-          position: 'fixed',
-          bottom: isCompact ? 16 : 28,
-          left: 'max(18px, env(safe-area-inset-left))',
-          width: baseSize,
-          height: baseSize,
-          borderRadius: '50%',
-          background:
-            'radial-gradient(circle, rgba(15,23,42,0.45) 0%, rgba(15,23,42,0.82) 100%)',
-          border: `2px solid ${
-            isJoystickActive
-              ? 'rgba(56, 189, 248, 0.85)'
-              : 'rgba(148, 163, 184, 0.35)'
-          }`,
-          boxShadow: isJoystickActive
-            ? '0 0 18px rgba(56, 189, 248, 0.35)'
-            : '0 6px 20px rgba(0, 0, 0, 0.45)',
-          backdropFilter: 'blur(6px)',
-          zIndex: 25,
-          touchAction: 'none',
-          userSelect: 'none',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        <div
-          style={{
-            position: 'absolute',
-            width: baseSize * 0.56,
-            height: baseSize * 0.56,
-            borderRadius: '50%',
-            border: '1px dashed rgba(148, 163, 184, 0.25)',
-            pointerEvents: 'none',
-          }}
-        />
-        <div
-          style={{
-            width: knobSize,
-            height: knobSize,
-            borderRadius: '50%',
-            background:
-              'radial-gradient(circle at 35% 35%, #7dd3fc 0%, #0284c7 85%)',
-            border: '2px solid rgba(255, 255, 255, 0.6)',
-            boxShadow: '0 4px 12px rgba(2, 132, 199, 0.6)',
-            transform: `translate(${knobPos.x}px, ${knobPos.y}px)`,
-            pointerEvents: 'none',
-          }}
-        />
-      </div>
+      <VirtualJoystick inputRef={inputRef} isCompact={isCompact} />
 
-      {/* Right Thumb: Side-by-Side JUMP + FIRE */}
       <div
         onPointerDown={(e) => e.stopPropagation()}
         style={{
@@ -204,7 +111,12 @@ export function MobileControls({
             gap: 1,
           }}
         >
-          <span style={{ fontSize: isCompact ? '0.75rem' : '0.9rem', lineHeight: 1 }}>
+          <span
+            style={{
+              fontSize: isCompact ? '0.75rem' : '0.9rem',
+              lineHeight: 1,
+            }}
+          >
             ▲
           </span>
           <span>JUMP</span>

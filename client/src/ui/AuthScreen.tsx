@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { enterWithUsername, type AuthUser } from '../network/socket';
 import { DEFAULT_WEAPONS, type WeaponConfig } from '../types/weapon';
 
@@ -63,6 +63,42 @@ export function AuthScreen({
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    let cancelled = false;
+    let retryTimer: number | undefined;
+
+    const pingHealth = async (attempt = 0): Promise<void> => {
+      try {
+        const res = await fetch(`${import.meta.env.VITE_SERVER_URL}/health`, {
+          method: 'GET',
+          cache: 'no-store',
+        });
+        if (!res.ok && !cancelled && attempt < 2) {
+          retryTimer = window.setTimeout(
+            () => void pingHealth(attempt + 1),
+            4000
+          );
+        }
+      } catch {
+        if (!cancelled && attempt < 2) {
+          retryTimer = window.setTimeout(
+            () => void pingHealth(attempt + 1),
+            4000
+          );
+        }
+      }
+    };
+
+    void pingHealth();
+
+    return () => {
+      cancelled = true;
+      if (retryTimer !== undefined) {
+        window.clearTimeout(retryTimer);
+      }
+    };
+  }, []);
 
   return (
     <div

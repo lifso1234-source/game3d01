@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useRef, type MutableRefObject } from 'react';
 import { useRapier, type RapierRigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import type { WeaponConfig } from '../types/weapon';
@@ -19,6 +19,8 @@ interface UseWeaponFireParams {
   yawRef: { current: number };
   pitchRef: { current: number };
   activeWeapon: WeaponConfig;
+  emptyShakeUntilRef?: MutableRefObject<number>;
+  onEmptyFire?: (weaponId: number) => void;
   onConsumeAmmo: () => boolean;
   onShoot: (
     weaponId: number,
@@ -29,12 +31,15 @@ interface UseWeaponFireParams {
 }
 
 const SHOTGUN_SPREAD = [-0.22, -0.11, 0, 0.11, 0.22];
+const EMPTY_SHAKE_MS = 240;
 
 export function useWeaponFire({
   bodyRef,
   yawRef,
   pitchRef,
   activeWeapon,
+  emptyShakeUntilRef,
+  onEmptyFire,
   onConsumeAmmo,
   onShoot,
   onLaserFire,
@@ -54,7 +59,16 @@ export function useWeaponFire({
 
     const now = performance.now();
     if (now - lastShotAt.current < activeWeapon.cooldown) return;
-    if (!onConsumeAmmo()) return;
+    if (!onConsumeAmmo()) {
+      if (emptyShakeUntilRef) {
+        emptyShakeUntilRef.current = Math.max(
+          emptyShakeUntilRef.current,
+          now + EMPTY_SHAKE_MS
+        );
+      }
+      onEmptyFire?.(activeWeapon.id);
+      return;
+    }
 
     lastShotAt.current = now;
 
@@ -195,7 +209,9 @@ export function useWeaponFire({
   }, [
     activeWeapon,
     bodyRef,
+    emptyShakeUntilRef,
     onConsumeAmmo,
+    onEmptyFire,
     onLaserFire,
     onShoot,
     pitchRef,

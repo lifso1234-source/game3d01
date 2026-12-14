@@ -1,11 +1,12 @@
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
   type MutableRefObject,
+  type PointerEvent as ReactPointerEvent,
   type ReactElement,
 } from 'react';
-import { VirtualJoystick } from './VirtualJoystick';
 
 export interface MobileInputState {
   moveX: number;
@@ -16,166 +17,229 @@ interface MobileControlsProps {
   inputRef: MutableRefObject<MobileInputState>;
   onJump: () => void;
   onShoot: () => void;
+  onReload?: () => void;
 }
+
+const JOYSTICK_RADIUS = 50;
 
 export function MobileControls({
   inputRef,
   onJump,
   onShoot,
+  onReload,
 }: MobileControlsProps): ReactElement {
-  const [isCompact, setIsCompact] = useState(
-    () => window.innerWidth <= 950 || window.innerHeight <= 520
-  );
-  const [firePressed, setFirePressed] = useState(false);
-  const [jumpPressed, setJumpPressed] = useState(false);
+  const [knob, setKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const activePointerId = useRef<number | null>(null);
+  const originRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const fireIntervalRef = useRef<number | null>(null);
 
-  const onShootRef = useRef(onShoot);
-  useEffect(() => {
-    onShootRef.current = onShoot;
-  }, [onShoot]);
-
-  useEffect(() => {
-    const onResize = () =>
-      setIsCompact(window.innerWidth <= 950 || window.innerHeight <= 520);
-
-    const onWindowBlur = () => {
-      setFirePressed(false);
-      setJumpPressed(false);
-    };
-
-    window.addEventListener('resize', onResize);
-    window.addEventListener('blur', onWindowBlur);
-    return () => {
-      window.removeEventListener('resize', onResize);
-      window.removeEventListener('blur', onWindowBlur);
-    };
+  const stopFireHold = useCallback(() => {
+    if (fireIntervalRef.current !== null) {
+      window.clearInterval(fireIntervalRef.current);
+      fireIntervalRef.current = null;
+    }
   }, []);
 
-  useEffect(() => {
-    if (!firePressed) return;
-    const interval = window.setInterval(() => {
-      onShootRef.current();
-    }, 80);
-    return () => window.clearInterval(interval);
-  }, [firePressed]);
+  useEffect(() => stopFireHold, [stopFireHold]);
+
+  const handleStickDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    if (activePointerId.current !== null) return;
+    activePointerId.current = e.pointerId;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const rect = e.currentTarget.getBoundingClientRect();
+    originRef.current = {
+      x: rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2,
+    };
+    updateStick(e.clientX, e.clientY);
+  };
+
+  const updateStick = (clientX: number, clientY: number) => {
+    const dx = clientX - originRef.current.x;
+    const dy = clientY - originRef.current.y;
+    const dist = Math.hypot(dx, dy);
+    const clamped = Math.min(dist, JOYSTICK_RADIUS);
+    const angle = Math.atan2(dy, dx);
+    const kx = Math.cos(angle) * clamped;
+    const ky = Math.sin(angle) * clamped;
+
+    setKnob({ x: kx, y: ky });
+    inputRef.current.moveX = kx / JOYSTICK_RADIUS;
+    inputRef.current.moveY = -ky / JOYSTICK_RADIUS;
+  };
+
+  const handleStickMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    if (e.pointerId !== activePointerId.current) return;
+    updateStick(e.clientX, e.clientY);
+  };
+
+  const handleStickUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    if (e.pointerId !== activePointerId.current) return;
+    activePointerId.current = null;
+    setKnob({ x: 0, y: 0 });
+    inputRef.current.moveX = 0;
+    inputRef.current.moveY = 0;
+  };
+
+  const handleFireDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    onShoot();
+    stopFireHold();
+    fireIntervalRef.current = window.setInterval(() => {
+      onShoot();
+    }, 110);
+  };
+
+  const handleFireUp = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    stopFireHold();
+  };
 
   return (
-    <>
-      <VirtualJoystick inputRef={inputRef} isCompact={isCompact} />
-
+    <div
+      style={{
+        position: 'fixed',
+        inset: 0,
+        pointerEvents: 'none',
+        zIndex: 30,
+        userSelect: 'none',
+      }}
+    >
+      {/* Bottom-left virtual movement joystick */}
       <div
-        onPointerDown={(e) => e.stopPropagation()}
+        onPointerDown={handleStickDown}
+        onPointerMove={handleStickMove}
+        onPointerUp={handleStickUp}
+        onPointerCancel={handleStickUp}
         style={{
-          position: 'fixed',
-          bottom: isCompact ? 16 : 28,
-          right: 'max(18px, env(safe-area-inset-right))',
-          zIndex: 25,
+          position: 'absolute',
+          left: 'max(18px, env(safe-area-inset-left))',
+          bottom: 'max(22px, env(safe-area-inset-bottom))',
+          width: 120,
+          height: 120,
+          borderRadius: '50%',
+          background: 'rgba(15, 23, 42, 0.42)',
+          border: '2px solid rgba(148, 163, 184, 0.35)',
+          backdropFilter: 'blur(4px)',
+          pointerEvents: 'auto',
+          touchAction: 'none',
           display: 'flex',
-          alignItems: 'flex-end',
-          gap: isCompact ? 10 : 14,
-          userSelect: 'none',
+          alignItems: 'center',
+          justifyContent: 'center',
         }}
       >
+        <div
+          style={{
+            width: 48,
+            height: 48,
+            borderRadius: '50%',
+            background: 'rgba(56, 189, 248, 0.78)',
+            border: '2px solid #e0f2fe',
+            transform: `translate(${knob.x}px, ${knob.y}px)`,
+            boxShadow: '0 4px 12px rgba(0, 0, 0, 0.35)',
+          }}
+        />
+      </div>
+
+      {/* Bottom-right buttons: JUMP at main bottom-right spot, FIRE angled left */}
+      <div
+        style={{
+          position: 'absolute',
+          right: 'max(18px, env(safe-area-inset-right))',
+          bottom: 'max(22px, env(safe-area-inset-bottom))',
+          width: 168,
+          height: 146,
+          pointerEvents: 'none',
+        }}
+      >
+        {/* JUMP button (bottom-right) */}
         <button
           type="button"
           onPointerDown={(e) => {
             e.stopPropagation();
-            setJumpPressed(true);
             onJump();
           }}
-          onPointerUp={() => setJumpPressed(false)}
-          onPointerCancel={() => setJumpPressed(false)}
-          onPointerLeave={() => setJumpPressed(false)}
           style={{
-            width: isCompact ? 54 : 66,
-            height: isCompact ? 54 : 66,
+            position: 'absolute',
+            right: 0,
+            bottom: 0,
+            width: 82,
+            height: 82,
             borderRadius: '50%',
-            background: jumpPressed
-              ? 'linear-gradient(145deg, #0284c7, #0369a1)'
-              : 'linear-gradient(145deg, rgba(14, 165, 233, 0.85), rgba(3, 105, 161, 0.9))',
-            color: '#f8fafc',
-            border: '2px solid rgba(125, 211, 252, 0.75)',
-            boxShadow: '0 6px 16px rgba(2, 132, 199, 0.45)',
-            backdropFilter: 'blur(6px)',
-            fontFamily: 'system-ui, sans-serif',
+            border: '2px solid #bae6fd',
+            background: 'rgba(2, 132, 199, 0.84)',
+            color: '#ffffff',
             fontWeight: 800,
-            fontSize: isCompact ? '0.68rem' : '0.8rem',
-            cursor: 'pointer',
+            fontSize: 13,
+            letterSpacing: 0.5,
+            pointerEvents: 'auto',
             touchAction: 'none',
-            transform: jumpPressed ? 'scale(0.92)' : 'scale(1)',
-            transition: 'transform 0.08s ease',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 1,
+            boxShadow: '0 6px 16px rgba(0, 0, 0, 0.4)',
           }}
         >
-          <span
-            style={{
-              fontSize: isCompact ? '0.75rem' : '0.9rem',
-              lineHeight: 1,
-            }}
-          >
-            ▲
-          </span>
-          <span>JUMP</span>
+          JUMP
         </button>
 
+        {/* FIRE button (angled left of JUMP) */}
         <button
           type="button"
-          onPointerDown={(e) => {
-            e.stopPropagation();
-            setFirePressed(true);
-            onShoot();
-          }}
-          onPointerUp={() => setFirePressed(false)}
-          onPointerCancel={() => setFirePressed(false)}
-          onPointerLeave={() => setFirePressed(false)}
+          onPointerDown={handleFireDown}
+          onPointerUp={handleFireUp}
+          onPointerCancel={handleFireUp}
           style={{
-            width: isCompact ? 74 : 88,
-            height: isCompact ? 74 : 88,
+            position: 'absolute',
+            right: 90,
+            bottom: 24,
+            width: 68,
+            height: 68,
             borderRadius: '50%',
-            background: firePressed
-              ? 'linear-gradient(145deg, #b91c1c, #7f1d1d)'
-              : 'linear-gradient(145deg, rgba(239, 68, 68, 0.92), rgba(185, 28, 28, 0.95))',
+            border: '2px solid #fecaca',
+            background: 'rgba(220, 38, 38, 0.84)',
             color: '#ffffff',
-            border: '2.5px solid rgba(254, 202, 202, 0.8)',
-            boxShadow:
-              '0 8px 22px rgba(220, 38, 38, 0.55), inset 0 2px 6px rgba(255,255,255,0.25)',
-            backdropFilter: 'blur(6px)',
-            fontFamily: 'system-ui, sans-serif',
-            fontWeight: 900,
-            fontSize: isCompact ? '0.8rem' : '0.95rem',
-            letterSpacing: '0.05em',
-            cursor: 'pointer',
+            fontWeight: 800,
+            fontSize: 12,
+            letterSpacing: 0.5,
+            pointerEvents: 'auto',
             touchAction: 'none',
-            transform: firePressed ? 'scale(0.92)' : 'scale(1)',
-            transition: 'transform 0.08s ease',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 2,
+            boxShadow: '0 5px 14px rgba(0, 0, 0, 0.38)',
           }}
         >
-          <svg
-            width={isCompact ? 19 : 24}
-            height={isCompact ? 19 : 24}
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.3"
-          >
-            <circle cx="12" cy="12" r="7" />
-            <line x1="12" y1="2" x2="12" y2="6" />
-            <line x1="12" y1="18" x2="12" y2="22" />
-            <line x1="2" y1="12" x2="6" y2="12" />
-            <line x1="18" y1="12" x2="22" y2="12" />
-          </svg>
-          <span>FIRE</span>
+          FIRE
         </button>
+
+        {/* RELOAD button above-right */}
+        {onReload && (
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              onReload();
+            }}
+            style={{
+              position: 'absolute',
+              right: 14,
+              bottom: 92,
+              width: 50,
+              height: 50,
+              borderRadius: '50%',
+              border: '2px solid #fde68a',
+              background: 'rgba(217, 119, 6, 0.84)',
+              color: '#ffffff',
+              fontWeight: 700,
+              fontSize: 11,
+              pointerEvents: 'auto',
+              touchAction: 'none',
+              boxShadow: '0 4px 12px rgba(0, 0, 0, 0.35)',
+            }}
+          >
+            RLD
+          </button>
+        )}
       </div>
-    </>
+    </div>
   );
 }

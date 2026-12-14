@@ -54,17 +54,9 @@ export function WeaponBar({
     <div
       style={{
         position: 'fixed',
-        ...(isMobile
-          ? {
-              right: 'max(14px, env(safe-area-inset-right))',
-              bottom: 'calc(max(22px, env(safe-area-inset-bottom)) + 154px)',
-              transform: isShaking ? 'translateY(-2px)' : undefined,
-            }
-          : {
-              left: '50%',
-              bottom: 16,
-              transform: `translateX(-50%) ${isShaking ? 'translateY(-2px)' : ''}`,
-            }),
+        left: '50%',
+        bottom: isMobile ? 'max(14px, env(safe-area-inset-bottom))' : 16,
+        transform: `translateX(-50%) ${isShaking ? 'translateY(-2px)' : ''}`,
         display: 'flex',
         alignItems: 'center',
         gap: isMobile ? 5 : 8,
@@ -74,7 +66,7 @@ export function WeaponBar({
         border: '1px solid rgba(148, 163, 184, 0.25)',
         backdropFilter: 'blur(6px)',
         zIndex: 25,
-        maxWidth: isMobile ? '68vw' : '92vw',
+        maxWidth: isMobile ? '48vw' : '92vw',
         overflowX: 'auto',
       }}
     >
@@ -95,7 +87,7 @@ export function WeaponBar({
             }}
             style={{
               minWidth: isMobile ? 42 : 64,
-              minHeight: isMobile ? 40 : 48,
+              minHeight: isMobile ? 38 : 48,
               padding: isMobile ? '3px 5px' : '6px 10px',
               borderRadius: 8,
               border: active

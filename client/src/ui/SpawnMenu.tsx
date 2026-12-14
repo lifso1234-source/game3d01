@@ -89,13 +89,13 @@ export function SpawnMenu({ onAdd, count }: SpawnMenuProps): ReactElement {
   };
 
   return (
-    <div
+<div
       onPointerDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
       style={{
         position: 'fixed',
-        bottom: isCompact ? 16 : 124,
-        right: isCompact ? 'calc(168px + env(safe-area-inset-right))' : 28,
+        bottom: 180,
+        right: isCompact ? 'max(14px, env(safe-area-inset-right))' : 28,
         zIndex: 25,
         display: 'flex',
         flexDirection: 'column',
@@ -113,9 +113,8 @@ export function SpawnMenu({ onAdd, count }: SpawnMenuProps): ReactElement {
           backdropFilter: 'blur(6px)',
           padding: '1px 7px',
           borderRadius: 999,
-          border: `1px solid ${
-            isFull ? 'rgba(239, 68, 68, 0.7)' : 'rgba(148, 163, 184, 0.25)'
-          }`,
+          border: `1px solid ${isFull ? 'rgba(239, 68, 68, 0.7)' : 'rgba(148, 163, 184, 0.25)'
+            }`,
           fontWeight: 700,
         }}
       >
@@ -148,11 +147,10 @@ export function SpawnMenu({ onAdd, count }: SpawnMenuProps): ReactElement {
                 ? 'rgba(15, 23, 42, 0.45)'
                 : 'linear-gradient(160deg, rgba(30, 41, 59, 0.85), rgba(15, 23, 42, 0.92))',
               color: isFull ? '#64748b' : '#f0abfc',
-              border: `1.5px solid ${
-                isFull
-                  ? 'rgba(51, 65, 85, 0.6)'
-                  : 'rgba(232, 121, 249, 0.65)'
-              }`,
+              border: `1.5px solid ${isFull
+                ? 'rgba(51, 65, 85, 0.6)'
+                : 'rgba(232, 121, 249, 0.65)'
+                }`,
               borderRadius: 10,
               cursor: isFull ? 'not-allowed' : 'pointer',
               boxShadow: isFull ? 'none' : '0 4px 12px rgba(0, 0, 0, 0.45)',

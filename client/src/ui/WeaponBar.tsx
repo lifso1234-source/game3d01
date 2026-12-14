@@ -14,7 +14,6 @@ interface WeaponBarProps {
   emptyShakeUntil: number;
   onEmptyFire: () => void;
   onSelect: (weaponId: number) => void;
-  onReload: () => void;
 }
 
 export function WeaponBar({
@@ -24,7 +23,6 @@ export function WeaponBar({
   cooldownState,
   emptyShakeUntil,
   onSelect,
-  onReload,
 }: WeaponBarProps): ReactElement {
   const [isMobile, setIsMobile] = useState(
     typeof window !== 'undefined' ? window.innerWidth <= 768 : false
@@ -133,26 +131,6 @@ export function WeaponBar({
           </button>
         );
       })}
-
-      {!isMobile && (
-        <button
-          type="button"
-          onClick={onReload}
-          style={{
-            minHeight: 48,
-            padding: '0 10px',
-            borderRadius: 8,
-            border: '1px solid rgba(251, 191, 36, 0.4)',
-            background: 'rgba(180, 83, 9, 0.65)',
-            color: '#fef3c7',
-            fontWeight: 700,
-            fontSize: 12,
-            cursor: 'pointer',
-          }}
-        >
-          R
-        </button>
-      )}
     </div>
   );
 }

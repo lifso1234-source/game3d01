@@ -42,6 +42,16 @@ export function MobileControls({
 
   useEffect(() => stopFireHold, [stopFireHold]);
 
+  const handleReloadPress = useCallback(() => {
+    if (onReload) {
+      onReload();
+      return;
+    }
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'r', code: 'KeyR', bubbles: true })
+    );
+  }, [onReload]);
+
   const handleStickDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
     if (activePointerId.current !== null) return;
@@ -145,18 +155,18 @@ export function MobileControls({
         />
       </div>
 
-      {/* Bottom-right buttons: JUMP at main bottom-right spot, FIRE angled left */}
+      {/* Bottom-right non-overlapping cluster: JUMP, FIRE, RLD */}
       <div
         style={{
           position: 'absolute',
           right: 'max(18px, env(safe-area-inset-right))',
           bottom: 'max(22px, env(safe-area-inset-bottom))',
-          width: 168,
-          height: 146,
+          width: 184,
+          height: 148,
           pointerEvents: 'none',
         }}
       >
-        {/* JUMP button (bottom-right) */}
+        {/* JUMP (bottom-right) */}
         <button
           type="button"
           onPointerDown={(e) => {
@@ -167,8 +177,8 @@ export function MobileControls({
             position: 'absolute',
             right: 0,
             bottom: 0,
-            width: 82,
-            height: 82,
+            width: 80,
+            height: 80,
             borderRadius: '50%',
             border: '2px solid #bae6fd',
             background: 'rgba(2, 132, 199, 0.84)',
@@ -184,7 +194,7 @@ export function MobileControls({
           JUMP
         </button>
 
-        {/* FIRE button (angled left of JUMP) */}
+        {/* FIRE (left of JUMP) */}
         <button
           type="button"
           onPointerDown={handleFireDown}
@@ -192,10 +202,10 @@ export function MobileControls({
           onPointerCancel={handleFireUp}
           style={{
             position: 'absolute',
-            right: 90,
-            bottom: 24,
-            width: 68,
-            height: 68,
+            right: 88,
+            bottom: 16,
+            width: 66,
+            height: 66,
             borderRadius: '50%',
             border: '2px solid #fecaca',
             background: 'rgba(220, 38, 38, 0.84)',
@@ -211,34 +221,32 @@ export function MobileControls({
           FIRE
         </button>
 
-        {/* RELOAD button above-right */}
-        {onReload && (
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              onReload();
-            }}
-            style={{
-              position: 'absolute',
-              right: 14,
-              bottom: 92,
-              width: 50,
-              height: 50,
-              borderRadius: '50%',
-              border: '2px solid #fde68a',
-              background: 'rgba(217, 119, 6, 0.84)',
-              color: '#ffffff',
-              fontWeight: 700,
-              fontSize: 11,
-              pointerEvents: 'auto',
-              touchAction: 'none',
-              boxShadow: '0 4px 12px rgba(0, 0, 0, 0.35)',
-            }}
-          >
-            RLD
-          </button>
-        )}
+        {/* RLD (above JUMP, clear of FIRE and SpawnMenu) */}
+        <button
+          type="button"
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            handleReloadPress();
+          }}
+          style={{
+            position: 'absolute',
+            right: 16,
+            bottom: 88,
+            width: 48,
+            height: 48,
+            borderRadius: '50%',
+            border: '2px solid #fde68a',
+            background: 'rgba(217, 119, 6, 0.84)',
+            color: '#ffffff',
+            fontWeight: 700,
+            fontSize: 11,
+            pointerEvents: 'auto',
+            touchAction: 'none',
+            boxShadow: '0 4px 12px rgba(0, 0, 0, 0.35)',
+          }}
+        >
+          RLD
+        </button>
       </div>
     </div>
   );

@@ -192,8 +192,8 @@ export function App(): ReactElement {
 
   const mobileInputRef = useRef<MobileInputState>({ moveX: 0, moveY: 0 });
   const mobileActionsRef = useRef<{ jump: () => void; shoot: () => void }>({
-    jump: () => {},
-    shoot: () => {},
+    jump: () => { },
+    shoot: () => { },
   });
 
   const registerSyncedBody = useCallback(
@@ -330,7 +330,6 @@ export function App(): ReactElement {
         emptyShakeUntil={emptyShakeUntil}
         onEmptyFire={triggerEmptyShake}
         onSelect={handleSelectWeapon}
-        onReload={handleReload}
       />
 
       <MobileControls

@@ -1,15 +1,18 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type MutableRefObject } from 'react';
 import { useThree } from '@react-three/fiber';
 import { useRapier, type RapierRigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 
-const MIN_PITCH = 0.2;        // ~11° (prevents looking under floor)
-const MAX_PITCH = 0.72;       // ~41° (prevents top-down full-map scouting)
-const CAMERA_DISTANCE = 7.5;  // Fixed chase distance for fair visibility
-const SHOULDER_OFFSET = 0.65; // Slight right-shoulder offset so player cube doesn't block center aim
+const MIN_PITCH = 0.2;
+const MAX_PITCH = 0.72;
+const CAMERA_DISTANCE = 7.5;
+const SHOULDER_OFFSET = 0.65;
 const ROTATE_SPEED = 0.0055;
+const EMPTY_SHAKE_MS = 240;
 
-export function useThirdPersonCamera() {
+export function useThirdPersonCamera(
+  emptyShakeUntilRef?: MutableRefObject<number>
+) {
   const { camera, gl } = useThree();
   const { rapier, world } = useRapier();
 
@@ -19,10 +22,16 @@ export function useThirdPersonCamera() {
   const lastPosRef = useRef({ x: 0, y: 0 });
   const isMouseDraggingRef = useRef(false);
 
+  const pivotVec = useRef(new THREE.Vector3());
+  const offsetVec = useRef(new THREE.Vector3());
+  const dirVec = useRef(new THREE.Vector3());
+  const finalCamVec = useRef(new THREE.Vector3());
+  const lookVec = useRef(new THREE.Vector3());
+  const rayRef = useRef<InstanceType<typeof rapier.Ray> | null>(null);
+
   useEffect(() => {
     const dom = gl.domElement;
 
-    // Touch drag on canvas (ignores left-bottom joystick zone)
     const onTouchStart = (e: TouchEvent) => {
       if (dragTouchIdRef.current !== null) return;
       for (let i = 0; i < e.changedTouches.length; i++) {
@@ -61,7 +70,6 @@ export function useThirdPersonCamera() {
       }
     };
 
-    // Desktop mouse drag or pointer-lock look
     const onMouseDown = (e: MouseEvent) => {
       if (e.button !== 0 && e.button !== 2) return;
       isMouseDraggingRef.current = true;
@@ -124,7 +132,7 @@ export function useThirdPersonCamera() {
     const rightX = Math.cos(yaw) * SHOULDER_OFFSET;
     const rightZ = -Math.sin(yaw) * SHOULDER_OFFSET;
 
-    const pivot = new THREE.Vector3(
+    pivotVec.current.set(
       playerPos.x + rightX,
       playerPos.y + 0.65,
       playerPos.z + rightZ
@@ -133,21 +141,29 @@ export function useThirdPersonCamera() {
     const horizontalDist = Math.cos(pitch) * CAMERA_DISTANCE;
     const verticalDist = Math.sin(pitch) * CAMERA_DISTANCE;
 
-    const idealOffset = new THREE.Vector3(
+    offsetVec.current.set(
       Math.sin(yaw) * horizontalDist,
       verticalDist,
       Math.cos(yaw) * horizontalDist
     );
 
-    const rayDir = idealOffset.clone().normalize();
-    const ray = new rapier.Ray(
-      { x: pivot.x, y: pivot.y, z: pivot.z },
-      { x: rayDir.x, y: rayDir.y, z: rayDir.z }
-    );
+    dirVec.current.copy(offsetVec.current).normalize();
 
-    // Exclude the player's own rigid body so the camera never clips onto their own head
+    if (!rayRef.current) {
+      rayRef.current = new rapier.Ray(
+        { x: 0, y: 0, z: 0 },
+        { x: 0, y: 0, z: 1 }
+      );
+    }
+    rayRef.current.origin.x = pivotVec.current.x;
+    rayRef.current.origin.y = pivotVec.current.y;
+    rayRef.current.origin.z = pivotVec.current.z;
+    rayRef.current.dir.x = dirVec.current.x;
+    rayRef.current.dir.y = dirVec.current.y;
+    rayRef.current.dir.z = dirVec.current.z;
+
     const hit = world.castRay(
-      ray,
+      rayRef.current,
       CAMERA_DISTANCE,
       true,
       undefined,
@@ -161,15 +177,27 @@ export function useThirdPersonCamera() {
         ? Math.max(1.2, hit.timeOfImpact - 0.35)
         : CAMERA_DISTANCE;
 
-    const finalCamPos = pivot.clone().addScaledVector(rayDir, safeDistance);
-    camera.position.lerp(finalCamPos, 0.35);
+    finalCamVec.current
+      .copy(pivotVec.current)
+      .addScaledVector(dirVec.current, safeDistance);
+    camera.position.lerp(finalCamVec.current, 0.35);
 
-    const lookTarget = new THREE.Vector3(
-      pivot.x - Math.sin(yaw) * 12,
-      pivot.y - Math.sin(pitch) * 4,
-      pivot.z - Math.cos(yaw) * 12
+    const now = performance.now();
+    const shakeLeft = emptyShakeUntilRef
+      ? Math.max(0, emptyShakeUntilRef.current - now)
+      : 0;
+    if (shakeLeft > 0) {
+      const amp = 0.06 * Math.min(1, shakeLeft / EMPTY_SHAKE_MS);
+      camera.position.x += Math.sin(now * 0.09) * amp;
+      camera.position.y += Math.cos(now * 0.11) * amp * 0.7;
+    }
+
+    lookVec.current.set(
+      pivotVec.current.x - Math.sin(yaw) * 12,
+      pivotVec.current.y - Math.sin(pitch) * 4,
+      pivotVec.current.z - Math.cos(yaw) * 12
     );
-    camera.lookAt(lookTarget);
+    camera.lookAt(lookVec.current);
 
     return {
       yaw,

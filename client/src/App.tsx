@@ -1,11 +1,19 @@
 import {
   useCallback,
+  useEffect,
+  useMemo,
   useRef,
+  useState,
   type ReactElement,
 } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
 import { Physics, RigidBody, type RapierRigidBody } from '@react-three/rapier';
-import { Grid } from '@react-three/drei';
+import {
+  CanvasTexture,
+  MeshStandardMaterial,
+  RepeatWrapping,
+  SRGBColorSpace,
+} from 'three';
 import { Player } from './entities/Player';
 import { Bullet } from './entities/Bullet';
 import { LaserBeam } from './entities/LaserBeam';
@@ -23,6 +31,53 @@ import { socket } from './network/socket';
 
 type BodyMap = Map<string, RapierRigidBody>;
 type UpdateMap = Map<string, SyncedTransform>;
+const EMPTY_SHAKE_MS = 170;
+
+function createJungleFloorMaterial(): {
+  texture: CanvasTexture;
+  material: MeshStandardMaterial;
+} {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#9c8b6e';
+  ctx.fillRect(0, 0, size, size);
+
+  const tile = 64;
+  for (let y = 0; y < size; y += tile) {
+    for (let x = 0; x < size; x += tile) {
+      const shade = 144 + (((x * 13 + y * 29) >> 3) % 22);
+      ctx.fillStyle = `rgb(${shade + 14}, ${shade + 2}, ${shade - 22})`;
+      ctx.fillRect(x + 2, y + 2, tile - 4, tile - 4);
+    }
+  }
+
+  ctx.fillStyle = 'rgba(34, 115, 52, 0.3)';
+  for (let i = 0; i < 36; i++) {
+    const x = (Math.abs(Math.sin(i * 17.73)) * size) % size;
+    const y = (Math.abs(Math.cos(i * 53.19)) * size) % size;
+    ctx.beginPath();
+    ctx.arc(x, y, 3 + (i % 6), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = SRGBColorSpace;
+  texture.wrapS = RepeatWrapping;
+  texture.wrapT = RepeatWrapping;
+  texture.repeat.set(24, 24);
+
+  const material = new MeshStandardMaterial({
+    map: texture,
+    roughness: 0.88,
+    metalness: 0.03,
+  });
+
+  return { texture, material };
+}
 
 function PhysicsObjectsSync({
   bodiesRef,
@@ -101,6 +156,26 @@ function PhysicsObjectsSync({
 export function App(): ReactElement {
   const syncedBodiesRef = useRef<BodyMap>(new Map());
   const remoteUpdatesRef = useRef<UpdateMap>(new Map());
+  const emptyShakeUntilRef = useRef(0);
+  const [emptyShakeUntil, setEmptyShakeUntil] = useState(0);
+
+  const triggerEmptyShake = useCallback(() => {
+    const until = Math.max(
+      emptyShakeUntilRef.current,
+      performance.now() + EMPTY_SHAKE_MS
+    );
+    emptyShakeUntilRef.current = until;
+    setEmptyShakeUntil(until);
+  }, []);
+
+  const floorAssets = useMemo(() => createJungleFloorMaterial(), []);
+
+  useEffect(() => {
+    return () => {
+      floorAssets.texture.dispose();
+      floorAssets.material.dispose();
+    };
+  }, [floorAssets]);
 
   const playerTransformRef = useRef<{
     position: [number, number, number];
@@ -252,6 +327,8 @@ export function App(): ReactElement {
         activeWeaponId={activeWeapon.id}
         ammoByWeapon={ammoByWeapon}
         cooldownState={cooldownState}
+        emptyShakeUntil={emptyShakeUntil}
+        onEmptyFire={triggerEmptyShake}
         onSelect={handleSelectWeapon}
         onReload={handleReload}
       />
@@ -268,32 +345,20 @@ export function App(): ReactElement {
         style={{ touchAction: 'none' }}
         camera={{ position: [0, 8, 12], fov: 50 }}
       >
-        <color attach="background" args={['#090d16']} />
+        <color attach="background" args={['#87ceeb']} />
+        <fog attach="fog" args={['#b8dfd8', 48, 165]} />
 
-        <ambientLight intensity={0.45} />
+        <hemisphereLight args={['#bae6fd', '#166534', 1.05]} />
         <directionalLight
-          position={[30, 50, 25]}
-          intensity={1.6}
+          position={[25, 55, 20]}
+          intensity={1.55}
           castShadow
           shadow-mapSize={[512, 512]}
-          shadow-camera-left={-85}
-          shadow-camera-right={85}
-          shadow-camera-top={85}
-          shadow-camera-bottom={-85}
+          shadow-camera-left={-65}
+          shadow-camera-right={65}
+          shadow-camera-top={65}
+          shadow-camera-bottom={-65}
           shadow-camera-far={160}
-        />
-
-        <Grid
-          position={[0, 0.01, 0]}
-          args={[160, 160]}
-          cellSize={1}
-          cellThickness={0.75}
-          cellColor="#1e293b"
-          sectionSize={4}
-          sectionThickness={1.5}
-          sectionColor="#38bdf8"
-          fadeDistance={110}
-          fadeStrength={1.2}
         />
 
         {laserBeams.map((beam) => (
@@ -320,6 +385,8 @@ export function App(): ReactElement {
             onSelectWeapon={handleSelectWeapon}
             onShoot={handleShoot}
             onLaserFire={handleLaserFire}
+            onEmptyFire={triggerEmptyShake}
+            emptyShakeUntilRef={emptyShakeUntilRef}
             mobileInputRef={mobileInputRef}
             registerMobileActions={registerMobileActions}
             playerTransformRef={playerTransformRef}
@@ -357,9 +424,8 @@ export function App(): ReactElement {
           ))}
 
           <RigidBody type="fixed" name="fixed-wall">
-            <mesh receiveShadow position={[0, -0.5, 0]}>
+            <mesh position={[0, -0.5, 0]} material={floorAssets.material}>
               <boxGeometry args={[160, 1, 160]} />
-              <meshStandardMaterial color="#0f172a" />
             </mesh>
           </RigidBody>
         </Physics>

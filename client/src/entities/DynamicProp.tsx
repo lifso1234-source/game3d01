@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo } from 'react';
+import { memo, useCallback, useEffect, useMemo } from 'react';
 import {
   ConvexHullCollider,
   CuboidCollider,
@@ -13,12 +13,24 @@ interface DynamicPropProps {
   registerSyncedBody: (id: string, body: RapierRigidBody | null) => void;
 }
 
-function createRampGeometry(width: number, height: number, length: number): THREE.BufferGeometry {
+interface RampCacheEntry {
+  geom: THREE.BufferGeometry;
+  vertices: Float32Array;
+}
+
+const SHARED_UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
+const rampCache = new Map<string, RampCacheEntry>();
+const materialCache = new Map<string, THREE.MeshStandardMaterial>();
+
+function createRampGeometry(
+  width: number,
+  height: number,
+  length: number
+): THREE.BufferGeometry {
   const hw = width * 0.5;
   const hh = height * 0.5;
   const hl = length * 0.5;
 
-  // Low edge faces -Z (toward player), high edge faces +Z (away from player)
   const shape = new THREE.Shape();
   shape.moveTo(-hl, -hh);
   shape.lineTo(hl, -hh);
@@ -30,30 +42,65 @@ function createRampGeometry(width: number, height: number, length: number): THRE
     bevelEnabled: false,
   });
 
-  // Align extrusion width along X and slope along Z
   geom.rotateY(-Math.PI / 2);
   geom.translate(hw, 0, 0);
   geom.computeVertexNormals();
   return geom;
 }
 
+function getRampData(size: number): RampCacheEntry {
+  const key = `ramp:${size}`;
+  let entry = rampCache.get(key);
+  if (!entry) {
+    const geom = createRampGeometry(size, size, size * 1.5);
+    const posAttr = geom.getAttribute('position');
+    const vertices = new Float32Array(posAttr.array);
+    entry = { geom, vertices };
+    rampCache.set(key, entry);
+  }
+  return entry;
+}
+
+function getPropMaterial(
+  color: string,
+  roughness: number
+): THREE.MeshStandardMaterial {
+  const key = `${color}:${roughness}`;
+  let mat = materialCache.get(key);
+  if (!mat) {
+    mat = new THREE.MeshStandardMaterial({
+      color,
+      roughness,
+      metalness: 0.04,
+    });
+    materialCache.set(key, mat);
+  }
+  return mat;
+}
+
 export const DynamicProp = memo(function DynamicProp({
   item,
   registerSyncedBody,
 }: DynamicPropProps) {
-  const { id, shape, position, rotationY, color, density, size, isMovable } = item;
+  const { id, shape, position, rotationY, color, density, size, isMovable } =
+    item;
 
   const handleRef = useCallback(
     (rb: RapierRigidBody | null) => {
-      if (isMovable) registerSyncedBody(id, rb);
+      if (isMovable) {
+        registerSyncedBody(id, rb);
+      }
     },
     [id, isMovable, registerSyncedBody]
   );
 
-  // Dimensions tuned to the 3.6m maze walls and 1.2m-3.6m climb tiers
-  const rampW = size;
-  const rampH = size;
-  const rampL = size * 1.5;
+  useEffect(() => {
+    return () => {
+      if (isMovable) {
+        registerSyncedBody(id, null);
+      }
+    };
+  }, [id, isMovable, registerSyncedBody]);
 
   const wallW = size * 1.4;
   const wallH = size * 0.8;
@@ -66,12 +113,15 @@ export const DynamicProp = memo(function DynamicProp({
   const armLength = size * 1.25;
   const armThickness = size * 0.28;
 
-  const rampData = useMemo(() => {
-    const geom = createRampGeometry(rampW, rampH, rampL);
-    const posAttr = geom.getAttribute('position');
-    const vertices = new Float32Array(posAttr.array);
-    return { geom, vertices };
-  }, [rampW, rampH, rampL]);
+  const rampData = useMemo(
+    () => (shape === 'ramp' ? getRampData(size) : null),
+    [shape, size]
+  );
+
+  const material = useMemo(
+    () => getPropMaterial(color, shape === 'tetrapod' ? 0.45 : 0.4),
+    [color, shape]
+  );
 
   return (
     <RigidBody
@@ -82,58 +132,77 @@ export const DynamicProp = memo(function DynamicProp({
       rotation={[0, rotationY, 0]}
       colliders={false}
       density={density}
-      friction={0.85}
+      friction={0}
       restitution={0.1}
     >
-      {shape === 'ramp' && (
+      {shape === 'ramp' && rampData && (
         <>
           <ConvexHullCollider args={[rampData.vertices]} />
-          <mesh geometry={rampData.geom} castShadow receiveShadow>
-            <meshStandardMaterial color={color} roughness={0.4} />
-          </mesh>
+          <mesh
+            geometry={rampData.geom}
+            material={material}
+            receiveShadow
+          />
         </>
       )}
 
       {shape === 'wall' && (
         <>
           <CuboidCollider args={[wallW * 0.5, wallH * 0.5, wallD * 0.5]} />
-          <mesh castShadow receiveShadow>
-            <boxGeometry args={[wallW, wallH, wallD]} />
-            <meshStandardMaterial color={color} roughness={0.4} />
-          </mesh>
+          <mesh
+            geometry={SHARED_UNIT_BOX}
+            scale={[wallW, wallH, wallD]}
+            material={material}
+            receiveShadow
+          />
         </>
       )}
 
       {shape === 'bridge' && (
         <>
-          <CuboidCollider args={[bridgeW * 0.5, bridgeH * 0.5, bridgeL * 0.5]} />
-          <mesh castShadow receiveShadow>
-            <boxGeometry args={[bridgeW, bridgeH, bridgeL]} />
-            <meshStandardMaterial color={color} roughness={0.4} />
-          </mesh>
+          <CuboidCollider
+            args={[bridgeW * 0.5, bridgeH * 0.5, bridgeL * 0.5]}
+          />
+          <mesh
+            geometry={SHARED_UNIT_BOX}
+            scale={[bridgeW, bridgeH, bridgeL]}
+            material={material}
+            receiveShadow
+          />
         </>
       )}
 
       {shape === 'tetrapod' && (
         <>
-          {/* Compound 3D cross colliders (X, Y, Z beams) */}
-          <CuboidCollider args={[armLength * 0.5, armThickness * 0.5, armThickness * 0.5]} />
-          <CuboidCollider args={[armThickness * 0.5, armLength * 0.5, armThickness * 0.5]} />
-          <CuboidCollider args={[armThickness * 0.5, armThickness * 0.5, armLength * 0.5]} />
+          <CuboidCollider
+            args={[armLength * 0.5, armThickness * 0.5, armThickness * 0.5]}
+          />
+          <CuboidCollider
+            args={[armThickness * 0.5, armLength * 0.5, armThickness * 0.5]}
+          />
+          <CuboidCollider
+            args={[armThickness * 0.5, armThickness * 0.5, armLength * 0.5]}
+          />
 
           <group>
-            <mesh castShadow receiveShadow>
-              <boxGeometry args={[armLength, armThickness, armThickness]} />
-              <meshStandardMaterial color={color} roughness={0.45} />
-            </mesh>
-            <mesh castShadow receiveShadow>
-              <boxGeometry args={[armThickness, armLength, armThickness]} />
-              <meshStandardMaterial color={color} roughness={0.45} />
-            </mesh>
-            <mesh castShadow receiveShadow>
-              <boxGeometry args={[armThickness, armThickness, armLength]} />
-              <meshStandardMaterial color={color} roughness={0.45} />
-            </mesh>
+            <mesh
+              geometry={SHARED_UNIT_BOX}
+              scale={[armLength, armThickness, armThickness]}
+              material={material}
+              receiveShadow
+            />
+            <mesh
+              geometry={SHARED_UNIT_BOX}
+              scale={[armThickness, armLength, armThickness]}
+              material={material}
+              receiveShadow
+            />
+            <mesh
+              geometry={SHARED_UNIT_BOX}
+              scale={[armThickness, armThickness, armLength]}
+              material={material}
+              receiveShadow
+            />
           </group>
         </>
       )}

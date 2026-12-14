@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type MutableRefObject } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { useRapier, type RapierRigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
@@ -26,12 +26,15 @@ interface UsePlayerPhysicsParams {
   spawnClampRef?: {
     current: ((maxDist: number, halfDepth: number) => number | null) | null;
   };
+  emptyShakeUntilRef?: MutableRefObject<number>;
   onFireWeapon: () => void;
 }
 
 const MOVE_SPEED = 9.5;
-const JUMP_FORCE = 8.2;
+const JUMP_FORCE = 9.6;
 const NET_SYNC_INTERVAL_MS = 40;
+const EMPTY_SHAKE_MS = 170;
+const COYOTE_TIME_MS = 90;
 
 export function usePlayerPhysics({
   bodyRef,
@@ -47,6 +50,7 @@ export function usePlayerPhysics({
   mobileInputRef,
   playerTransformRef,
   spawnClampRef,
+  emptyShakeUntilRef,
   onFireWeapon,
 }: UsePlayerPhysicsParams): void {
   const { camera } = useThree();
@@ -58,6 +62,8 @@ export function usePlayerPhysics({
   const camOffset = useRef(new THREE.Vector3());
   const groundRayRef = useRef<InstanceType<typeof rapier.Ray> | null>(null);
   const spawnRayRef = useRef<InstanceType<typeof rapier.Ray> | null>(null);
+  const ledgeProbeRayRef = useRef<InstanceType<typeof rapier.Ray> | null>(null);
+  const lastGroundedAtRef = useRef(0);
 
   useEffect(() => {
     if (!spawnClampRef) return;
@@ -114,6 +120,7 @@ export function usePlayerPhysics({
     if (!body) return;
 
     const dt = Math.min(delta, 0.05);
+    const now = performance.now();
     const keys = keysPressed.current;
     const yaw = yawRef.current;
 
@@ -159,23 +166,79 @@ export function usePlayerPhysics({
     gRay.origin.y = pos.y;
     gRay.origin.z = pos.z;
 
-    if (vel.y <= 0.15) {
+    if (vel.y <= 0.2) {
       const groundHit = world.castRay(
         gRay,
-        0.62,
+        0.72,
         true,
         undefined,
         undefined,
         undefined,
         body
       );
-      isGrounded.current = groundHit !== null;
+      const groundedNow = groundHit !== null;
+      if (groundedNow) {
+        lastGroundedAtRef.current = now;
+      }
+      isGrounded.current =
+        groundedNow || now - lastGroundedAtRef.current <= COYOTE_TIME_MS;
     }
 
     if (jumpQueued.current && isGrounded.current) {
       nextY = JUMP_FORCE;
       isGrounded.current = false;
       jumpQueued.current = false;
+      lastGroundedAtRef.current = 0;
+    } else if (
+      !isGrounded.current &&
+      vel.y <= 0.8 &&
+      (moveX !== 0 || moveZ !== 0)
+    ) {
+      // Prevent slow-scraping down a low step/lip when jumping close to a ledge:
+      // if there is a solid hit at foot level (pos.y - 0.35) but clear space just above (pos.y + 0.55),
+      // give a gentle upward hop so you clear the lip cleanly instead of dragging down.
+      if (!ledgeProbeRayRef.current) {
+        ledgeProbeRayRef.current = new rapier.Ray(
+          { x: 0, y: 0, z: 0 },
+          { x: 0, y: 0, z: -1 }
+        );
+      }
+
+      const len = Math.hypot(moveX, moveZ) || 1;
+      const dirX = moveX / len;
+      const dirZ = moveZ / len;
+      const probe = ledgeProbeRayRef.current;
+
+      probe.origin.x = pos.x;
+      probe.origin.y = pos.y - 0.35;
+      probe.origin.z = pos.z;
+      probe.dir.x = dirX;
+      probe.dir.y = 0;
+      probe.dir.z = dirZ;
+      const lowHit = world.castRay(
+        probe,
+        0.75,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        body
+      );
+
+      probe.origin.y = pos.y + 0.55;
+      const highHit = world.castRay(
+        probe,
+        0.75,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        body
+      );
+
+      if (lowHit !== null && highHit === null) {
+        nextY = Math.max(nextY, 5.2);
+      }
     }
 
     if (knockbackVel.current.y > 0.1) {
@@ -197,7 +260,6 @@ export function usePlayerPhysics({
       meshGroupRef.current.rotation.y = yaw;
     }
 
-    const now = performance.now();
     if (pos.y < -15) {
       if (now - voidDeathSentAt.current > 1000) {
         voidDeathSentAt.current = now;
@@ -229,6 +291,15 @@ export function usePlayerPhysics({
     camera.lookAt(camTarget.current);
     camTarget.current.add(camOffset.current);
     camera.position.lerp(camTarget.current, 0.25);
+
+    const shakeLeft = emptyShakeUntilRef
+      ? Math.max(0, emptyShakeUntilRef.current - now)
+      : 0;
+    if (shakeLeft > 0) {
+      const amp = 0.06 * Math.min(1, shakeLeft / EMPTY_SHAKE_MS);
+      camera.position.x += Math.sin(now * 0.09) * amp;
+      camera.position.y += Math.cos(now * 0.11) * amp * 0.7;
+    }
 
     if (now - lastNetSync.current >= NET_SYNC_INTERVAL_MS) {
       lastNetSync.current = now;

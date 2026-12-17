@@ -27,20 +27,12 @@ import {
 } from 'three';
 
 /* -------------------------------------------------------------------------- */
-/*  Ancient jungle city arena (v3)                                            */
+/*  Jungle Cliff Village Arena (v25)                                          */
 /*                                                                            */
-/*  Top view, -Z is "north". Everything you can see is also solid, except     */
-/*  the water, the waterfall and the palms outside the cliffs (all out of     */
-/*  reach).                                                                   */
-/*                                                                            */
-/*   NW terraces | R1 hut | STEPPED TEMPLE + guardians | R2 yard | ZIGGURAT   */
-/*   N platform + bridge + pool | pedestal, obelisks | WATCH TOWER             */
-/*   shrine (2 tiers) | houses | plaza, step block, tunnels | houses, tunnels  */
-/*   west aqueduct | R4 yard | serpent wall | south hut + portico | mound      */
-/*   cliff ledge | SW ruin | BALL COURT | SE bunker | AMPHITHEATER | E aqueduct */
-/*                                                                            */
-/*  Performance: all stone = ONE InstancedMesh, all colliders = ONE fixed     */
-/*  RigidBody. Only the 6 movable crates are separate bodies.                 */
+/*  - Fixes misaligned, trunk-clipping, and lake-edge stair runs              */
+/*  - Keeps 3-floor temple, tall towers, west/NW hollow & pillar structures,  */
+/*    waterfall, small lake, jungle stilt houses, and trees                   */
+/*  - Fixed per-block color (zero color shifting/flicker)                      */
 /* -------------------------------------------------------------------------- */
 
 interface MazeArenaProps {
@@ -50,27 +42,26 @@ interface MazeArenaProps {
 type Vec3 = [number, number, number];
 
 interface Block {
-  p: Vec3; // center
-  s: Vec3; // size
+  p: Vec3;
+  s: Vec3;
   c: Color;
 }
 
-const WALL_H = 12;
-const STEP_H = 0.5; // height of one stair step
+const WALL_H = 24;
+const STEP_H = 0.5;
+const LAKE_TOP_Y = 1.1;
 
 const PALETTE = {
   stone: ['#8f8b75', '#9b957a', '#857f6b', '#a39c80'],
-  rock: ['#6e6a5c', '#7a7565', '#656150'],
+  rock: ['#524d42', '#615b4d', '#454138'],
   wood: ['#8a5a2b', '#7c4d2b', '#6f4524'],
   crate: ['#a87038', '#b07b40', '#9a6630'],
   moss: ['#5d7d34', '#6b8a3a', '#53722e'],
-  leaf: ['#2f6b32', '#3c8238', '#2a5e30'],
+  leaf: ['#2b6e2f', '#388537', '#235928'],
+  water: ['#2da4bf', '#35b3cf', '#2691a8'],
   trim: '#b6ae90',
-  banner: '#b3322c',
-  doorDark: '#2a1c12',
-  doorGlow: '#e8902c',
   torch: '#ffae42',
-  trunk: '#7a5a36',
+  trunk: '#735331',
 };
 
 function mulberry32(seed: number) {
@@ -84,7 +75,6 @@ function mulberry32(seed: number) {
   };
 }
 
-// Dynamic, network-synced crates (ids must stay identical on every client).
 const MOVABLE_CRATES: { id: string; position: Vec3; size: number }[] = [
   { id: 'crate-0', position: [-6, 0.75, 12], size: 1.5 },
   { id: 'crate-1', position: [-4.2, 0.75, 12.6], size: 1.5 },
@@ -94,11 +84,6 @@ const MOVABLE_CRATES: { id: string; position: Vec3; size: number }[] = [
   { id: 'crate-5', position: [26, 0.75, 4], size: 1.5 },
 ];
 
-/**
- * Places that must stay free of solid geometry (keep in sync with your spawn /
- * pickup lists). Checked once at load; a console warning names any block that
- * is in the way.
- */
 const KEEP_CLEAR: {
   name: string;
   x: number;
@@ -107,13 +92,11 @@ const KEEP_CLEAR: {
   y0: number;
   y1: number;
 }[] = [
-  // player spawns
   { name: 'spawn [0,2,0]', x: 0, z: 0, r: 2.5, y0: 0.05, y1: 3.5 },
   { name: 'spawn [18,2,18]', x: 18, z: 18, r: 2.5, y0: 0.05, y1: 3.5 },
   { name: 'spawn [-18,2,18]', x: -18, z: 18, r: 2.5, y0: 0.05, y1: 3.5 },
   { name: 'spawn [18,2,-18]', x: 18, z: -18, r: 2.5, y0: 0.05, y1: 3.5 },
   { name: 'spawn [-18,2,-18]', x: -18, z: -18, r: 2.5, y0: 0.05, y1: 3.5 },
-  // health pickups
   { name: 'hp-plaza-north', x: 0, z: -9, r: 1.2, y0: 0.05, y1: 3 },
   { name: 'hp-east-ledge', x: 17, z: -2, r: 1.2, y0: 1.55, y1: 3.5 },
   { name: 'hp-west-shrine', x: -34, z: -12, r: 1.2, y0: 0.05, y1: 3 },
@@ -121,27 +104,16 @@ const KEEP_CLEAR: {
 ];
 
 function buildArena() {
-  const rand = mulberry32(1337);
+  const rand = mulberry32(2026);
   const pick = (arr: string[]) => arr[Math.floor(rand() * arr.length)];
-  const tint = (hex: string | string[], spread = 0.05) =>
-    new Color(Array.isArray(hex) ? pick(hex) : hex).offsetHSL(
-      0,
-      0,
-      (rand() - 0.5) * spread * 2
-    );
-  // Mossy stone = some blocks are simply tinted green (no extra meshes).
-  const stoneColor = () => {
-    const c = tint(PALETTE.stone);
-    return rand() < 0.2 ? c.lerp(new Color(pick(PALETTE.moss)), 0.4) : c;
-  };
+  const fixedColor = (hex: string | string[]) =>
+    new Color(Array.isArray(hex) ? pick(hex) : hex);
 
-  const solids: Block[] = []; // visual + collider
-  const decor: Block[] = []; // visual only, flush against solid faces
-  const glow: Block[] = []; // visual only, unlit (door glow / torches)
+  const solids: Block[] = [];
+  const glow: Block[] = [];
   const trunks: Block[] = [];
   const foliage: Block[] = [];
 
-  /** Solid box: x,z = center on the ground plane, baseY = bottom. */
   const solid = (
     x: number,
     z: number,
@@ -149,19 +121,80 @@ function buildArena() {
     d: number,
     h: number,
     baseY = 0,
-    hex?: string
+    hex?: string | string[]
   ) => {
+    const col = hex
+      ? fixedColor(hex)
+      : rand() < 0.25
+        ? fixedColor(PALETTE.stone).lerp(fixedColor(PALETTE.moss), 0.4)
+        : fixedColor(PALETTE.stone);
     solids.push({
       p: [x, baseY + h / 2, z],
       s: [w, h, d],
-      c: hex ? tint(hex) : stoneColor(),
+      c: col,
     });
   };
 
-  /** Stairs. x,z = LOW end, dir = ascending direction. */
-  const stairs = (
+  const isClearForSmallTree = (
     x: number,
     z: number,
+    baseY: number,
+    trunkH: number,
+    crownTopY: number,
+    clearanceR = 2.6
+  ) => {
+    if (Math.abs(x) > 47.5 || Math.abs(z) > 47.5) return false;
+
+    for (const k of KEEP_CLEAR) {
+      const dist = Math.hypot(x - k.x, z - k.z);
+      if (dist < k.r + clearanceR && baseY < k.y1 && crownTopY > k.y0) {
+        return false;
+      }
+    }
+
+    for (const c of MOVABLE_CRATES) {
+      const dist = Math.hypot(x - c.position[0], z - c.position[2]);
+      if (dist < c.size + clearanceR && baseY < c.position[1] + c.size) {
+        return false;
+      }
+    }
+
+    for (const b of solids) {
+      const bMinY = b.p[1] - b.s[1] / 2;
+      const bMaxY = b.p[1] + b.s[1] / 2;
+      if (bMaxY <= baseY + 0.05 || bMinY >= crownTopY) continue;
+
+      const hw = b.s[0] / 2 + clearanceR;
+      const hd = b.s[2] / 2 + clearanceR;
+      if (Math.abs(x - b.p[0]) < hw && Math.abs(z - b.p[2]) < hd) {
+        return false;
+      }
+    }
+
+    return trunkH >= 2.4;
+  };
+
+  const smallTree = (
+    x: number,
+    z: number,
+    trunkH = 3.2,
+    baseY = 0,
+    clearanceR = 2.2
+  ) => {
+    const crownBase = baseY + trunkH;
+    const crownTop = crownBase + 2.5;
+    if (!isClearForSmallTree(x, z, baseY, trunkH, crownTop, clearanceR)) {
+      return;
+    }
+    solid(x, z, 1.4, 1.4, trunkH, baseY, PALETTE.trunk);
+    solid(x, z, 4.4, 4.4, 0.85, crownBase, PALETTE.leaf);
+    solid(x, z, 3.0, 3.0, 0.9, crownBase + 0.85, PALETTE.moss);
+    solid(x, z, 1.7, 1.7, 0.75, crownBase + 1.75, PALETTE.leaf);
+  };
+
+  const stairs = (
+    startX: number,
+    startZ: number,
     dir: [number, number],
     width: number,
     count: number,
@@ -172,8 +205,8 @@ function buildArena() {
       const along = i * stepD + stepD / 2;
       const alongX = dir[0] !== 0;
       solid(
-        x + dir[0] * along,
-        z + dir[1] * along,
+        startX + dir[0] * along,
+        startZ + dir[1] * along,
         alongX ? stepD : width,
         alongX ? width : stepD,
         (i + 1) * STEP_H,
@@ -182,406 +215,501 @@ function buildArena() {
     }
   };
 
-  /** Lighter lip on top of TALL blocks only (out of head height). */
-  const trim = (x: number, z: number, w: number, d: number, topY: number) => {
-    if (topY < 3.2) return;
-    decor.push({
-      p: [x, topY - 0.06, z],
-      s: [w + 0.3, 0.16, d + 0.3],
-      c: tint(PALETTE.trim, 0.03),
+  const connectStairs = (
+    landingX: number,
+    landingZ: number,
+    dir: [number, number],
+    width: number,
+    stepD: number,
+    baseY: number,
+    targetTopY: number
+  ) => {
+    const count = Math.max(1, Math.round((targetTopY - baseY) / STEP_H));
+    const totalRun = count * stepD;
+    const startX = landingX - dir[0] * totalRun;
+    const startZ = landingZ - dir[1] * totalRun;
+    stairs(startX, startZ, dir, width, count, stepD, baseY);
+  };
+
+  const ladderStairs = (
+    landingX: number,
+    landingZ: number,
+    dir: [number, number],
+    width: number,
+    baseY: number,
+    targetTopY: number
+  ) => {
+    connectStairs(landingX, landingZ, dir, width, 0.22, baseY, targetTopY);
+  };
+
+  const trimBand = (
+    x: number,
+    z: number,
+    w: number,
+    d: number,
+    topY: number
+  ) => {
+    if (topY < 3.0) return;
+    solid(x, z, w + 0.25, d + 0.25, 0.22, topY, PALETTE.trim);
+  };
+
+  const brazier = (x: number, z: number, baseY = 0) => {
+    solid(x, z, 1.15, 1.15, 1.2, baseY);
+    solid(x, z, 1.4, 1.4, 0.24, baseY + 1.2, PALETTE.trim);
+    glow.push({
+      p: [x, baseY + 1.68, z],
+      s: [0.55, 0.5, 0.55],
+      c: fixedColor(PALETTE.torch),
     });
   };
 
-  /** Dark doorway painted flat on a wall. dir = +1 faces +Z, -1 faces -Z. */
-  const door = (x: number, zFace: number, dir: 1 | -1, w = 3.2, h = 1.9) => {
-    decor.push({
-      p: [x, h / 2, zFace + dir * 0.02],
-      s: [w, h, 0.04],
-      c: new Color(PALETTE.doorDark),
-    });
-    decor.push({
-      p: [x, h + 0.15, zFace + dir * 0.05],
-      s: [w + 0.6, 0.3, 0.1],
-      c: tint(PALETTE.trim, 0.03),
-    });
-    glow.push({
-      p: [x, 0.8, zFace + dir * 0.045],
-      s: [w * 0.5, 1.1, 0.03],
-      c: new Color(PALETTE.doorGlow),
-    });
-    for (const sx of [-1, 1]) {
-      glow.push({
-        p: [x + sx * (w / 2 + 0.5), 1.5, zFace + dir * 0.05],
-        s: [0.2, 0.3, 0.1],
-        c: new Color(PALETTE.torch),
-      });
+  const canopyTree = (
+    x: number,
+    z: number,
+    trunkH = 5.5,
+    baseY = 0,
+    landingEdge?: {
+      landingX: number;
+      landingZ: number;
+      dir: [number, number];
+      width: number;
+      stepD: number;
+    }
+  ) => {
+    solid(x, z, 2.8, 2.8, trunkH, baseY, PALETTE.trunk);
+    const crownBase = baseY + trunkH;
+    solid(x, z, 8.8, 8.8, 1.2, crownBase, PALETTE.leaf);
+    solid(x, z, 6.4, 6.4, 1.3, crownBase + 1.2, PALETTE.moss);
+    solid(x, z, 3.8, 3.8, 1.3, crownBase + 2.5, PALETTE.leaf);
+
+    if (landingEdge) {
+      connectStairs(
+        landingEdge.landingX,
+        landingEdge.landingZ,
+        landingEdge.dir,
+        landingEdge.width,
+        landingEdge.stepD,
+        baseY,
+        crownBase
+      );
     }
   };
 
-  const banner = (
+  const miniStructure = (
     x: number,
-    y: number,
     z: number,
-    dir: 1 | -1,
     w: number,
-    h: number
+    d: number,
+    deckH: number,
+    hasRoof = true,
+    stairDir?: [number, number]
   ) => {
-    decor.push({
-      p: [x, y, z + dir * 0.03],
-      s: [w, h, 0.06],
-      c: new Color(PALETTE.banner),
-    });
+    solid(x, z, w, d, deckH, 0);
+    if (deckH >= 3.0) trimBand(x, z, w, d, deckH);
+    const postH = 2.6;
+    const ox = w / 2 - 0.6;
+    const oz = d / 2 - 0.6;
+    for (const [px, pz] of [
+      [x - ox, z - oz],
+      [x + ox, z - oz],
+      [x - ox, z + oz],
+      [x + ox, z + oz],
+    ]) {
+      solid(px, pz, 0.55, 0.55, postH, deckH, PALETTE.wood);
+    }
+    if (hasRoof) {
+      solid(x, z, w + 0.8, d + 0.8, 0.5, deckH + postH, PALETTE.wood);
+    }
+    if (stairDir) {
+      const lx =
+        stairDir[0] > 0
+          ? x + w / 2
+          : stairDir[0] < 0
+            ? x - w / 2
+            : x;
+      const lz =
+        stairDir[1] > 0
+          ? z + d / 2
+          : stairDir[1] < 0
+            ? z - d / 2
+            : z;
+      connectStairs(
+        lx,
+        lz,
+        stairDir,
+        Math.min(3.4, Math.max(2.4, w * 0.5)),
+        0.6,
+        0,
+        deckH
+      );
+    }
   };
 
-  const crate = (x: number, z: number, size: number, baseY = 0) =>
-    solid(x, z, size, size, size, baseY, pick(PALETTE.crate));
+  const jungleHouse = (
+    x: number,
+    z: number,
+    w: number,
+    d: number,
+    stiltH: number,
+    stairDir?: [number, number]
+  ) => {
+    const ox = w / 2 - 0.7;
+    const oz = d / 2 - 0.7;
+    for (const [px, pz] of [
+      [x - ox, z - oz],
+      [x + ox, z - oz],
+      [x - ox, z + oz],
+      [x + ox, z + oz],
+    ]) {
+      solid(px, pz, 0.7, 0.7, stiltH, 0, PALETTE.trunk);
+    }
+    const deckTop = stiltH + 0.55;
+    solid(x, z, w, d, 0.55, stiltH, PALETTE.wood);
 
-  /** Splits a wall of length `len` around an optional doorway gap. */
-  const split = (
-    c: number,
-    len: number,
-    gap: number | undefined,
-    gw: number
+    const wallH = 2.8;
+    for (const [px, pz] of [
+      [x - ox, z - oz],
+      [x + ox, z - oz],
+      [x - ox, z + oz],
+      [x + ox, z + oz],
+    ]) {
+      solid(px, pz, 0.55, 0.55, wallH, deckTop, PALETTE.wood);
+    }
+    const roofBase = deckTop + wallH;
+    solid(x, z, w + 1.0, d + 1.0, 0.55, roofBase, PALETTE.wood);
+    solid(x, z, w + 0.2, d + 0.2, 0.55, roofBase + 0.55, PALETTE.moss);
+
+    if (stairDir) {
+      const lx =
+        stairDir[0] > 0
+          ? x + w / 2
+          : stairDir[0] < 0
+            ? x - w / 2
+            : x;
+      const lz =
+        stairDir[1] > 0
+          ? z + d / 2
+          : stairDir[1] < 0
+            ? z - d / 2
+            : z;
+      connectStairs(lx, lz, stairDir, 3.0, 0.6, 0, deckTop);
+    }
+  };
+
+  const splitWall = (
+    center: number,
+    totalLen: number,
+    doorOffset: number | undefined,
+    doorWidth: number
   ): [number, number][] => {
-    if (gap === undefined) return [[c, len]];
-    const a = c - len / 2;
-    const b = c + len / 2;
-    const g0 = c + gap - gw / 2;
-    const g1 = c + gap + gw / 2;
-    const out: [number, number][] = [];
-    if (g0 - a > 0.05) out.push([(a + g0) / 2, g0 - a]);
-    if (b - g1 > 0.05) out.push([(g1 + b) / 2, b - g1]);
-    return out;
+    if (doorOffset === undefined) return [[center, totalLen]];
+    const start = center - totalLen / 2;
+    const end = center + totalLen / 2;
+    const gapStart = center + doorOffset - doorWidth / 2;
+    const gapEnd = center + doorOffset + doorWidth / 2;
+    const segments: [number, number][] = [];
+    if (gapStart - start > 0.1) {
+      segments.push([(start + gapStart) / 2, gapStart - start]);
+    }
+    if (end - gapEnd > 0.1) {
+      segments.push([(gapEnd + end) / 2, end - gapEnd]);
+    }
+    return segments;
   };
 
-  /**
-   * Ruined room / courtyard. gaps = doorway offsets from the wall centre.
-   * roof = walkable stone slab on top (add stairs to reach it).
-   */
-  const room = (
+  const hollowFloorRoom = (
     cx: number,
     cz: number,
     w: number,
     d: number,
-    h: number,
-    gaps: { N?: number; S?: number; E?: number; W?: number } = {},
-    roof = false,
-    t = 1
+    wallH: number,
+    baseY: number,
+    doors: { N?: number; S?: number; E?: number; W?: number } = {},
+    wallThick = 1.0,
+    slabThick = 0.7,
+    doorWidth = 3.2
   ) => {
-    const gw = 3.4;
-    for (const [mx, len] of split(cx, w, gaps.N, gw))
-      solid(mx, cz - d / 2 + t / 2, len, t, h);
-    for (const [mx, len] of split(cx, w, gaps.S, gw))
-      solid(mx, cz + d / 2 - t / 2, len, t, h);
-    const inner = d - 2 * t;
-    for (const [mz, len] of split(cz, inner, gaps.W, gw))
-      solid(cx - w / 2 + t / 2, mz, t, len, h);
-    for (const [mz, len] of split(cz, inner, gaps.E, gw))
-      solid(cx + w / 2 - t / 2, mz, t, len, h);
-    if (roof) solid(cx, cz, w, d, 0.6, h);
+    for (const [mx, len] of splitWall(cx, w, doors.N, doorWidth)) {
+      solid(mx, cz - d / 2 + wallThick / 2, len, wallThick, wallH, baseY);
+    }
+    for (const [mx, len] of splitWall(cx, w, doors.S, doorWidth)) {
+      solid(mx, cz + d / 2 - wallThick / 2, len, wallThick, wallH, baseY);
+    }
+    const innerD = Math.max(0.5, d - 2 * wallThick);
+    for (const [mz, len] of splitWall(cz, innerD, doors.W, doorWidth)) {
+      solid(cx - w / 2 + wallThick / 2, mz, wallThick, len, wallH, baseY);
+    }
+    for (const [mz, len] of splitWall(cz, innerD, doors.E, doorWidth)) {
+      solid(cx + w / 2 - wallThick / 2, mz, wallThick, len, wallH, baseY);
+    }
+    const topY = baseY + wallH;
+    solid(cx, cz, w, d, slabThick, topY, PALETTE.trim);
+    return topY + slabThick;
   };
 
-  /** Covered passage: two walls + a walkable roof slab. */
-  const tunnel = (
+  const pillarFloor = (
     cx: number,
     cz: number,
-    len: number,
-    innerW: number,
-    h: number,
-    axis: 'x' | 'z',
-    t = 1.2
+    w: number,
+    d: number,
+    pillarH: number,
+    baseY: number,
+    pillarThick = 0.85,
+    deckThick = 0.65,
+    hex?: string | string[]
   ) => {
-    const off = innerW / 2 + t / 2;
-    if (axis === 'x') {
-      solid(cx, cz - off, len, t, h);
-      solid(cx, cz + off, len, t, h);
-      solid(cx, cz, len, innerW + 2 * t, 0.8, h);
-    } else {
-      solid(cx - off, cz, t, len, h);
-      solid(cx + off, cz, t, len, h);
-      solid(cx, cz, innerW + 2 * t, len, 0.8, h);
+    const ox = w / 2 - pillarThick / 2;
+    const oz = d / 2 - pillarThick / 2;
+    const colsX = w >= 12 ? [-ox, 0, ox] : [-ox, ox];
+    const colsZ = d >= 12 ? [-oz, 0, oz] : [-oz, ox];
+    for (const px of colsX) {
+      for (const pz of colsZ) {
+        solid(
+          cx + px,
+          cz + pz,
+          pillarThick,
+          pillarThick,
+          pillarH,
+          baseY,
+          hex ?? PALETTE.stone
+        );
+      }
     }
+    const topY = baseY + pillarH;
+    solid(cx, cz, w, d, deckThick, topY, PALETTE.trim);
+    return topY + deckThick;
   };
 
-  /* ------------------------------ perimeter ------------------------------ */
-  const rock = () => pick(PALETTE.rock);
-  solid(0, -54, 116, 4, WALL_H, 0, rock()); // north
-  solid(0, 54, 116, 4, WALL_H, 0, rock()); // south
-  solid(-54, 0, 4, 104, WALL_H, 0, rock()); // west
-  solid(54, 0, 4, 104, WALL_H, 0, rock()); // east
+  const crate = (x: number, z: number, size: number, baseY = 0) =>
+    solid(x, z, size, size, size, baseY, PALETTE.crate);
 
-  /* ---------------------------- central temple --------------------------- */
-  solid(0, -41, 36, 22, 2.5); // tier 1  (z -52 .. -30)
-  solid(0, -45.5, 26, 13, 5); // tier 2  (z -52 .. -39)
-  solid(0, -49, 14, 6, 7.5); // tier 3  (z -52 .. -46)
-  solid(0, -50.5, 8, 3, 2, 7.5); // crown
-  trim(0, -45.5, 26, 13, 5);
-  trim(0, -49, 14, 6, 7.5);
+  /* -------------------- perimeter & background cliff walls --------------- */
+  solid(0, -54, 116, 4, WALL_H, 0, PALETTE.rock);
+  solid(0, 54, 116, 4, WALL_H, 0, PALETTE.rock);
+  solid(-54, 0, 4, 104, WALL_H, 0, PALETTE.rock);
+  solid(54, 0, 4, 104, WALL_H, 0, PALETTE.rock);
 
-  stairs(0, -24, [0, -1], 9, 5, 1.2, 0); // plaza  -> tier 1
-  stairs(0, -33, [0, -1], 7, 5, 1.2, 2.5); // tier 1 -> tier 2
-  stairs(0, -40, [0, -1], 5, 5, 1.2, 5); // tier 2 -> tier 3
-  stairs(22.5, -36, [-1, 0], 4, 5, 0.9, 0); // east side stairs -> tier 1
-  stairs(-22.5, -36, [1, 0], 4, 5, 0.9, 0); // west side stairs -> tier 1
+  solid(-38, -50.5, 16, 3, 18, 0, PALETTE.rock);
+  solid(28, -50.5, 18, 3, 20, 0, PALETTE.rock);
+  solid(50.5, -40, 3, 16, 19, 0, PALETTE.rock);
+  solid(50.5, 12, 3, 16, 15, 0, PALETTE.rock);
 
-  solid(-16, -31.4, 2.4, 2.4, 3, 2.5); // front pillars on tier 1
-  solid(16, -31.4, 2.4, 2.4, 3, 2.5);
-  door(-12, -30, 1);
-  door(12, -30, 1);
-  banner(-8.5, 3.7, -39, 1, 1.6, 2.2);
-  banner(8.5, 3.7, -39, 1, 1.6, 2.2);
+  /* ------------------- kept: towering 3-floor main temple -------------- */
+  solid(0, -39, 44, 22, 4.5, 0);
+  trimBand(0, -39, 44, 22, 4.5);
+  connectStairs(0, -28.0, [0, -1], 10, 0.75, 0, 4.5);
+  connectStairs(22.0, -39, [-1, 0], 4.5, 0.7, 0, 4.5);
+  connectStairs(-22.0, -39, [1, 0], 4.5, 0.7, 0, 4.5);
 
-  // Plaza pedestal
-  solid(0, -17, 5, 5, 1.6);
-  solid(0, -17, 3, 3, 0.8, 1.6);
+  solid(0, -43, 32, 14, 4.5, 4.5);
+  trimBand(0, -43, 32, 14, 9.0);
+  connectStairs(0, -36.0, [0, -1], 8, 0.7, 4.5, 9.0);
 
-  /* ------------------- west: shrine, bridge, pool, platform --------------- */
-  solid(-45, -12, 14, 12, 4); // shrine base   (x -52 .. -38, z -18 .. -6)
-  solid(-47.5, -12, 7, 7, 3, 4); // shrine upper tier (top = 7)
-  trim(-45, -12, 14, 12, 4);
-  stairs(-38, -12, [-1, 0], 3, 6, 1.0, 4); // shrine base -> upper tier
-  stairs(-46, 1.2, [0, -1], 4, 8, 0.9, 0); // ground -> shrine base
-  door(-40, -6, 1);
+  solid(0, -46.5, 20, 7, 4.5, 9.0);
+  trimBand(0, -46.5, 20, 7, 13.5);
+  solid(0, -48.2, 10, 3.6, 4.5, 13.5);
+  trimBand(0, -48.2, 10, 3.6, 18.0);
+  connectStairs(0, -43.0, [0, -1], 5.5, 0.65, 9.0, 13.5);
 
-  // Bridge over the pool (deck top = 4.0 = shrine top = platform top)
-  solid(-45, -26, 3, 16, 0.4, 3.6, pick(PALETTE.wood));
-  solid(-46.4, -26, 0.2, 16, 0.9, 4, pick(PALETTE.wood)); // rails
-  solid(-43.6, -26, 0.2, 16, 0.9, 4, pick(PALETTE.wood));
-
-  // North platform at the far end of the bridge
-  solid(-44.5, -38, 15, 8, 4);
-  trim(-44.5, -38, 15, 8, 4);
-  stairs(-29.8, -38, [-1, 0], 4, 8, 0.9, 0);
-
-  // Stone rim closes the pool basin (shrine S, platform N, cliff W, rim E)
-  solid(-37.5, -26, 1, 16, 1.2, 0, rock());
-
-  /* ------------------------------ east: tower ---------------------------- */
-  solid(40, -22, 14, 14, 4); // base (x 33 .. 47, z -29 .. -15)
-  trim(40, -22, 14, 14, 4);
-  stairs(25.8, -22, [1, 0], 5, 8, 0.9, 0); // ground -> base
-  stairs(36, -16, [0, -1], 2.6, 12, 0.7, 4); // base -> lookout deck (top 10)
-  solid(40, -26.5, 8, 5, 5.6, 4); // shaft
-  solid(40, -28, 14, 8, 0.4, 9.6); // lookout deck (top = 10)
-  for (const [px, pz] of [
-    [33.5, -31.5],
-    [46.5, -31.5],
-    [33.5, -24.5],
-    [46.5, -24.5],
-  ]) {
-    solid(px, pz, 0.5, 0.5, 3.2, 10, pick(PALETTE.wood));
+  for (const px of [-18, -9, 9, 18]) {
+    solid(px, -29.5, 2.2, 2.2, 4.5, 4.5);
   }
-  solid(40, -28, 15, 9, 0.5, 13.2, pick(PALETTE.wood)); // roof
-  solid(40, -28, 9, 5, 0.5, 13.7, pick(PALETTE.wood));
-  solid(40, -31.75, 14, 0.5, 0.9, 10, pick(PALETTE.wood)); // deck rails
-  solid(46.75, -28, 0.5, 8, 0.9, 10, pick(PALETTE.wood));
-  solid(33.25, -28, 0.5, 8, 0.9, 10, pick(PALETTE.wood));
-  solid(42.5, -24.25, 9, 0.5, 0.9, 10, pick(PALETTE.wood));
-  solid(33.85, -24.25, 1.7, 0.5, 0.9, 10, pick(PALETTE.wood));
-  door(40, -15, 1);
-  banner(40, 7, -24, 1, 1.4, 3.2);
+  brazier(-5.5, -29.5, 4.5);
+  brazier(5.5, -29.5, 4.5);
 
-  /* -------------------- raised platform + step block --------------------- */
-  solid(17, -2, 10, 8, 1.5); // top = 1.5 (health pickup sits here)
-  stairs(17, 5.6, [0, -1], 4, 3, 1.2, 0);
-  solid(25.5, -2, 7, 6, 3); // taller block east of it
-  stairs(19.6, -2, [1, 0], 3, 3, 0.8, 1.5);
+  /* --------- natural cliffside waterfall & small connected lake --------- */
+  solid(-38, -49.2, 11, 3.6, 8.5, 0, PALETTE.rock);
+  solid(-38, -46.8, 9.5, 2.4, 5.5, 0, PALETTE.rock);
+  solid(-43.2, -47.5, 2.2, 5.0, 9.5, 0, PALETTE.rock);
+  solid(-32.8, -47.5, 2.2, 5.0, 9.5, 0, PALETTE.rock);
 
-  /* ------------------------ tunnels (hide + roof) ------------------------ */
-  tunnel(-28, 4, 10, 3.2, 3.2, 'x'); // T1, roof top 4.0
-  stairs(-28, 14, [0, -1], 4, 8, 0.9, 0);
-  crate(-31.2, 3.7, 1.4);
+  solid(-38, -42.5, 5.5, 6.0, LAKE_TOP_Y, 0, PALETTE.water);
+  solid(-33, -34, 8.0, 13.0, LAKE_TOP_Y, 0, PALETTE.water);
+  solid(-26, -22, 14.0, 13.0, LAKE_TOP_Y, 0, PALETTE.water);
 
-  tunnel(28, 12, 10, 3.2, 3.2, 'z'); // T2
-  stairs(38, 12, [-1, 0], 4, 8, 0.9, 0);
+  const shoreStones: [number, number, number, number, number, string[]][] = [
+    [-33.5, -16.2, 2.4, 1.4, 1.1, PALETTE.rock],
+    [-28.5, -15.8, 3.2, 1.6, 1.2, PALETTE.moss],
+    [-22.5, -16.5, 2.6, 1.5, 1.0, PALETTE.rock],
+    [-19.2, -20.5, 1.5, 2.8, 1.1, PALETTE.moss],
+    [-19.4, -25.8, 1.6, 2.4, 1.2, PALETTE.rock],
+    [-23.5, -28.8, 2.8, 1.4, 1.0, PALETTE.moss],
+    [-29.5, -28.6, 2.5, 1.5, 1.1, PALETTE.rock],
+    [-37.5, -24.0, 1.6, 3.4, 1.2, PALETTE.moss],
+    [-37.2, -31.5, 1.5, 3.0, 1.1, PALETTE.rock],
+    [-28.5, -39.5, 2.6, 1.4, 1.2, PALETTE.moss],
+  ];
+  shoreStones.forEach(([sx, sz, sw, sd, sh, pal]) => {
+    solid(sx, sz, sw, sd, sh, 0, pal);
+  });
 
-  tunnel(42, 0, 8, 3.2, 3.2, 'z'); // T3
-  stairs(42, 11.2, [0, -1], 4, 8, 0.9, 0);
+  /* --------- big & medium west/NW structures (hollow & pillar floors) -- */
+  const westHallUpperY = hollowFloorRoom(
+    -36,
+    -4,
+    18,
+    14,
+    4.0,
+    0,
+    { E: 0, S: 0 },
+    1.1,
+    0.7,
+    3.4
+  );
+  connectStairs(-27.0, -4, [-1, 0], 3.8, 0.65, 0, westHallUpperY);
+  const westHallTopY = pillarFloor(
+    -36,
+    -4,
+    14,
+    10,
+    4.0,
+    westHallUpperY,
+    0.85,
+    0.65
+  );
+  ladderStairs(-30.0, -4, [-1, 0], 2.5, westHallUpperY, westHallTopY);
+  brazier(-36, -4, westHallTopY);
 
-  /* ----------------------------- rooms / yards --------------------------- */
-  // R1: roofed hut NW of the temple, roof reached from the east
-  room(-30, -28, 10, 10, 3.4, { S: 0, W: 0 }, true);
-  stairs(-17.8, -28, [-1, 0], 4, 8, 0.9, 0);
-  crate(-30, -28, 1.6);
+  const wswDeckY = hollowFloorRoom(
+    -24,
+    24,
+    14,
+    14,
+    3.5,
+    0,
+    { N: 0, E: 0 },
+    1.0,
+    0.65,
+    3.2
+  );
+  connectStairs(-17.0, 24, [-1, 0], 3.5, 0.65, 0, wswDeckY);
+  pillarFloor(-24, 24, 10, 10, 3.5, wswDeckY, 0.8, 0.6);
 
-  // R2: open courtyard NE of the temple
-  room(32, -40, 10, 10, 3.4, { S: 0, W: 0 });
-  crate(31, -41, 1.6);
-  crate(33.2, -42.5, 1.4);
+  pillarFloor(-12, -24, 9, 9, 3.5, 0, 0.75, 0.6, PALETTE.wood);
+  connectStairs(-7.5, -24, [1, 0], 2.8, 0.45, 0, 3.5);
 
-  // R4: open courtyard west of the plaza
-  room(-42, 12, 10, 10, 3.4, { N: 0, E: 0 });
-  crate(-42, 12, 1.6);
+  /* --------- jungle stilt houses in open sectors -------------------- */
+  jungleHouse(-12, 34, 7.5, 7.5, 2.5, [0, -1]);
+  jungleHouse(12, 34, 7.5, 7.5, 2.5, [0, -1]);
+  jungleHouse(38, 6, 7.0, 7.0, 2.5, [-1, 0]);
+  jungleHouse(-42, 36, 6.5, 6.5, 2.0, [1, 0]);
 
-  // R5: roofed hut south of the plaza, roof reached from the east
-  room(-2, 36, 16, 10, 3.4, { N: -4, S: 4 }, true);
-  stairs(13.2, 36, [-1, 0], 4, 8, 0.9, 0);
-  crate(-2, 36, 1.6);
+  /* --------- tall 4-floor east spire with steep ladder-like stairs ---- */
+  solid(38, -24, 12, 12, 4.5, 0);
+  trimBand(38, -24, 12, 12, 4.5);
+  connectStairs(32.0, -24, [1, 0], 3.8, 0.65, 0, 4.5);
 
-  /* ------------------------------ step mound ----------------------------- */
-  solid(16, 30, 8, 8, 1.5);
-  solid(16, 31, 4, 4, 1.5, 1.5);
-  stairs(16, 23, [0, 1], 3, 3, 1.0, 0);
-  stairs(16, 26.9, [0, 1], 3, 3, 0.7, 1.5);
+  solid(38, -24, 9.5, 9.5, 4.5, 4.5);
+  trimBand(38, -24, 9.5, 9.5, 9.0);
+  ladderStairs(35.0, -24, [1, 0], 2.4, 4.5, 9.0);
 
-  /* ------------------------------ cliff ledges --------------------------- */
-  solid(49.5, 20, 5, 20, 3); // east ledge
-  stairs(41, 20, [1, 0], 4, 6, 1.0, 0);
-  solid(-49.5, 28, 5, 20, 3.5); // south-west ledge
-  stairs(-40.7, 28, [-1, 0], 4, 7, 0.9, 0);
+  solid(38, -24, 7.2, 7.2, 4.5, 9.0);
+  trimBand(38, -24, 7.2, 7.2, 13.5);
+  ladderStairs(38.0, -21.2, [0, -1], 2.4, 9.0, 13.5);
 
-  /* --------------------------- south structures -------------------------- */
-  // SE bunker, 2 levels
-  solid(34, 42, 16, 10, 3.5);
-  trim(34, 42, 16, 10, 3.5);
-  stairs(19.7, 42, [1, 0], 4, 7, 0.9, 0);
-  solid(38, 42, 6, 6, 2, 3.5);
-  stairs(31, 42, [1, 0], 3, 4, 1.0, 3.5);
-  door(34, 37, -1, 3.4);
+  solid(38, -24, 5.2, 5.2, 4.5, 13.5);
+  trimBand(38, -24, 5.2, 5.2, 18.0);
+  ladderStairs(41.5, -24, [-1, 0], 2.2, 13.5, 18.0);
+  brazier(38.0, -24.0, 18.0);
 
-  // SW two-tier ruin
-  solid(-30, 42, 16, 6, 2);
-  solid(-35, 42, 6, 6, 2, 2);
-  stairs(-26, 34.6, [0, 1], 3.5, 4, 1.1, 0);
-  stairs(-28.8, 42, [-1, 0], 3, 4, 0.8, 2);
+  /* --------- tall 4-floor south-east tower with steep ladder stairs ---- */
+  solid(36, 34, 11, 11, 4.5, 0);
+  trimBand(36, 34, 11, 11, 4.5);
+  connectStairs(30.5, 34, [1, 0], 3.5, 0.65, 0, 4.5);
 
-  /* ------------------------------ plaza cover ---------------------------- */
-  solid(-12, 10, 10, 1.4, 1.6); // left L
-  solid(-17.3, 6, 1.4, 8, 1.6);
-  solid(12, 14, 8, 1.4, 1.6); // right L
-  solid(8.3, 10, 1.4, 7, 1.6);
-  solid(-10, -21, 6, 1.4, 1.8); // walls in front of the temple stairs
-  solid(10, -21, 6, 1.4, 1.8);
-  solid(-9, -14, 1.4, 5, 1.6);
-  solid(9, -14, 1.4, 5, 1.6);
-  solid(-9, 24, 6, 1.4, 1.4); // broken wall south of spawn
-  solid(7, 24, 6, 1.4, 1.4);
-  solid(-24, -8, 2, 2, 3); // pillars
-  solid(24, -8, 2, 2, 2.5);
-  solid(-9, -4, 2, 2, 2.4);
-  solid(9, -4, 2, 2, 2.8);
+  solid(36, 34, 8.5, 8.5, 4.5, 4.5);
+  trimBand(36, 34, 8.5, 8.5, 9.0);
+  ladderStairs(36.0, 30.5, [0, 1], 2.4, 4.5, 9.0);
 
-  /* ------------------------------ static crates -------------------------- */
-  crate(-10, 6, 1.6);
-  crate(-8.4, 7.5, 1.4);
-  crate(12, -14, 1.6);
-  crate(12, -14, 1.4, 1.6); // stacked
-  crate(22, -12, 1.5);
-  crate(-24, 16, 1.6);
-  crate(27, 26, 1.6);
-  crate(-14, 34, 1.5);
-  crate(13, 47, 1.6);
+  solid(36, 34, 6.2, 6.2, 4.5, 9.0);
+  trimBand(36, 34, 6.2, 6.2, 13.5);
+  ladderStairs(33.6, 34, [1, 0], 2.2, 9.0, 13.5);
 
+  solid(36, 34, 4.4, 4.4, 3.5, 13.5);
+  trimBand(36, 34, 4.4, 4.4, 17.0);
+  ladderStairs(36.0, 37.0, [0, -1], 2.2, 13.5, 17.0);
+  brazier(36.0, 34.0, 17.0);
 
-  /* ---------------------------- ball court ---------------------------- */
-  // Two long walls with an alley between them, low blocks at the ends.
-  solid(-6, 44, 20, 2, 3); // north wall (x -16 .. 4)
-  solid(-6, 50, 20, 2, 3); // south wall
-  solid(-17.5, 47, 2, 2.2, 1.2); // end blocks leave a gap at each side
-  solid(5.5, 47, 2, 2.2, 1.2);
-  stairs(-21.4, 44, [1, 0], 2, 6, 0.9, 0); // onto the north wall
-  stairs(9.4, 50, [-1, 0], 2, 6, 0.9, 0); // onto the south wall
+  /* --------- multi-height elevation terraces & mini-structures -------- */
+  solid(16, -12, 14, 12, 2.0, 0);
+  connectStairs(9.0, -12, [1, 0], 3.5, 0.65, 0, 2.0);
 
-  /* ---------------------------- ziggurat NE --------------------------- */
-  solid(45.5, -44, 13, 16, 2); // tier 1 (x 39 .. 52, z -52 .. -36)
-  solid(47, -45, 8, 10, 2, 2); // tier 2 (top 4)
-  solid(48, -46, 4, 5, 2, 4); // tier 3 (top 6)
-  trim(47, -45, 8, 10, 4);
-  trim(48, -46, 4, 5, 6);
-  stairs(43, -32, [0, -1], 4, 4, 1.0, 0);
-  stairs(47, -37, [0, -1], 3, 4, 0.75, 2);
-  stairs(48, -40.1, [0, -1], 2.5, 4, 0.85, 4);
-  door(49, -36, 1);
-  banner(44.2, 3.2, -40, 1, 1.2, 1.6);
-  banner(50, 3.2, -40, 1, 1.2, 1.6);
+  solid(24, 14, 16, 14, 3.5, 0);
+  connectStairs(16.0, 14, [1, 0], 3.8, 0.65, 0, 3.5);
+  solid(26, 14, 9, 8, 2.5, 3.5);
+  ladderStairs(22.2, 14, [1, 0], 2.6, 3.5, 6.0);
 
-  /* --------------------------- obelisks/statues ----------------------- */
-  const obelisk = (x: number, z: number) => {
-    solid(x, z, 2.6, 2.6, 0.8);
-    solid(x, z, 1.4, 1.4, 5.2, 0.8);
-    solid(x, z, 1.9, 1.9, 0.5, 6);
-  };
-  obelisk(-27, -14);
-  obelisk(28, -13);
-  obelisk(-17, 27);
-  obelisk(4, 13);
+  solid(-38, 14, 12, 12, 3.0, 0);
+  connectStairs(-32.0, 14, [-1, 0], 3.4, 0.65, 0, 3.0);
 
-  const statue = (x: number, z: number) => {
-    solid(x, z, 2.6, 2.6, 0.8);
-    solid(x, z, 1.6, 1.6, 2.2, 0.8);
-    solid(x, z, 1.2, 1.2, 1, 3);
-  };
-  statue(-8, -27); // guardians in front of the temple stairs
-  statue(8, -27);
+  miniStructure(10, -24, 6.5, 6.5, 2.5, true, [0, 1]);
+  miniStructure(8, 28, 6.0, 6.0, 1.5, false, [0, -1]);
 
-  /* ----------------------- portico (roof walkway) --------------------- */
-  // Pillars + slab in front of the south hut; slab joins the hut roof (top 4).
-  for (const px of [-9, -2, 2, 5]) solid(px, 30.2, 1.2, 1.2, 3.4);
-  solid(-2, 30.2, 16, 1.6, 0.6, 3.4);
+  /* ------------------ jungle trees around lake & arena --------------- */
+  canopyTree(-45, -35, 5.0, 0);
+  canopyTree(-25, -44, 5.5, 0);
+  canopyTree(-16, -15, 4.8, 0);
+  canopyTree(-37, 10, 4.5, 3.0);
+  canopyTree(16, -12, 4.5, 2.0);
+  canopyTree(24, 14, 4.5, 3.5);
+  canopyTree(-24, 42, 5.0, 0);
+  canopyTree(24, 42, 5.0, 0);
+  canopyTree(34, 22, 5.5, 0, {
+    landingX: 35.4,
+    landingZ: 22,
+    dir: [1, 0],
+    width: 3.4,
+    stepD: 0.65,
+  });
 
-  /* ---------------------------- houses -------------------------------- */
-  room(-39.5, -1, 6, 6, 3, { E: 0 });
-  room(36, -9, 7, 6, 3, { W: 0 });
-  room(43.5, -9.5, 6, 6, 3, { S: 0, N: 0 });
-  crate(-39.5, -1, 1.4);
-  crate(36, -9, 1.4);
+  /* ------------------ small trees in clear pockets ------------------- */
+  const smallTreeSpots: [number, number, number, number][] = [
+    [-44, -23, 3.1, 0],
+    [-12, -33, 3.3, 0],
+    [-10, 8, 3.0, 0],
+    [11, 8, 3.2, 0],
+    [25, -34, 3.4, 0],
+    [43, -4, 3.1, 0],
+    [43, 14, 3.0, 0],
+    [22, 30, 3.2, 0],
+    [0, 38, 3.3, 0],
+    [-22, 38, 3.1, 0],
+    [-44, 24, 3.2, 0],
+    [28, -2, 3.0, 0],
+  ];
+  smallTreeSpots.forEach(([tx, tz, th, by]) => {
+    smallTree(tx, tz, th, by, 2.1);
+  });
 
-  /* ------------------------ NW terraces ------------------------------- */
-  solid(-30, -48, 16, 6, 2); // x -38 .. -22, z -51 .. -45
-  solid(-33, -49.5, 8, 3, 2, 2); // top 4
-  stairs(-30, -41, [0, -1], 4, 4, 1.0, 0);
-  stairs(-26, -49.5, [-1, 0], 3, 4, 0.75, 2);
-  banner(-33, 3, -48, 1, 1.4, 1.6);
+  /* ------------------------------ cover & crates ----------------------- */
+  solid(0, -17, 5, 5, 1.8);
+  solid(-11, 1, 7, 1.4, 1.8);
+  solid(11, -1, 7, 1.4, 1.8);
+  solid(-8, 19, 6, 1.4, 1.6);
+  solid(8, 19, 6, 1.4, 1.6);
 
-  /* ------------------------ serpent wall (SW) ------------------------- */
-  solid(-36, 21, 8, 1.4, 1.6);
-  solid(-32, 24.5, 1.4, 7.4, 1.6);
-  solid(-28, 27.8, 9, 1.4, 1.6);
-  solid(-24, 31.2, 1.4, 6.8, 1.6);
-  solid(-41.2, 21, 2.4, 2.4, 2.6); // head
-
-  /* ------------------------ fallen columns ---------------------------- */
-  solid(-14, -27, 5, 1.3, 1.3);
-  solid(14, -27, 5, 1.3, 1.3);
-  solid(-3, 8, 4.4, 1.3, 1.1);
-  solid(22, 8, 1.3, 5, 1.2);
-
-  /* ---------------------- amphitheater (SE) --------------------------- */
-  // Open to the north. Three stepped rings (h 3 / 2 / 1) around a small pit.
-  solid(30.8, 29.5, 1.6, 13, 3);
-  solid(45.2, 29.5, 1.6, 13, 3);
-  solid(38, 35.2, 12.8, 1.6, 3);
-  solid(32.4, 28.7, 1.6, 11.4, 2);
-  solid(43.6, 28.7, 1.6, 11.4, 2);
-  solid(38, 33.6, 9.6, 1.6, 2);
-  solid(34, 27.9, 1.6, 9.8, 1);
-  solid(42, 27.9, 1.6, 9.8, 1);
-  solid(38, 32, 6.4, 1.6, 1);
-
-  /* -------------------- aqueduct walkways (W + E) --------------------- */
-  // West: shrine roof -> south-west ledge. Walk under the arches or on top.
-  solid(-50.2, 6, 3, 24, 0.5, 3.5);
-  for (const pz of [-1, 5, 11, 17]) solid(-50.2, pz, 1, 1, 3.5);
-  solid(-51.6, 6, 0.2, 24, 0.8, 4);
-  solid(-48.8, 6, 0.2, 24, 0.8, 4);
-  // East: east cliff ledge -> tower base.
-  solid(48.2, -5, 2.4, 30, 0.5, 3);
-  for (const pz of [-16, -8, 0, 8]) solid(48.2, pz, 1, 1, 3);
-  solid(49.3, -5, 0.2, 30, 0.8, 3.5);
-  solid(47.1, -2.5, 0.2, 25, 0.8, 3.5);
+  crate(-7, 6, 1.5);
+  crate(7, 8, 1.5);
+  crate(14, -12, 1.5);
+  crate(22, 24, 1.5);
+  crate(-28, 22, 1.5);
 
   /* ------------------- palms (outside the cliffs only) ------------------- */
   const palm = (x: number, z: number, h: number) => {
-    trunks.push({ p: [x, h / 2, z], s: [1, h, 1], c: tint(PALETTE.trunk) });
+    trunks.push({
+      p: [x, h / 2, z],
+      s: [1, h, 1],
+      c: fixedColor(PALETTE.trunk),
+    });
     foliage.push({
       p: [x, h + 0.2, z],
       s: [3.6, 1, 3.6],
-      c: tint(pick(PALETTE.leaf)),
+      c: fixedColor(PALETTE.leaf),
     });
     foliage.push({
       p: [x, h + 0.9, z],
       s: [2.2, 0.9, 2.2],
-      c: tint(pick(PALETTE.leaf)),
+      c: fixedColor(PALETTE.leaf),
     });
   };
   const ring: [number, number][] = [
@@ -592,18 +720,11 @@ function buildArena() {
   ];
   ring.forEach(([x, z]) => palm(x, z, 10 + rand() * 5));
 
-  return {
-    solids,
-    render: [...solids, ...decor],
-    glow,
-    trunks,
-    foliage,
-  };
+  return { solids, glow, trunks, foliage };
 }
 
 const ARENA = buildArena();
 
-// Warn if a structure blocks a spawn point or health pickup.
 ARENA.solids.forEach((b) => {
   const hw = b.s[0] / 2;
   const hh = b.s[1] / 2;
@@ -622,10 +743,6 @@ ARENA.solids.forEach((b) => {
     }
   });
 });
-
-/* -------------------------------------------------------------------------- */
-/*  Instanced helper                                                          */
-/* -------------------------------------------------------------------------- */
 
 interface InstancedProps {
   items: Block[];
@@ -673,10 +790,6 @@ function Instanced({
   );
 }
 
-/* -------------------------------------------------------------------------- */
-/*  Dynamic crate (the only per-object physics bodies left)                   */
-/* -------------------------------------------------------------------------- */
-
 interface MovableCrateProps {
   id: string;
   position: Vec3;
@@ -713,10 +826,6 @@ function MovableCrate({
   );
 }
 
-/* -------------------------------------------------------------------------- */
-/*  Arena                                                                     */
-/* -------------------------------------------------------------------------- */
-
 export function MazeArena({ registerSyncedBody }: MazeArenaProps) {
   const geo = useMemo(
     () => ({
@@ -742,17 +851,10 @@ export function MazeArena({ registerSyncedBody }: MazeArenaProps) {
         roughness: 0.85,
         metalness: 0.02,
       }),
-      water: new MeshStandardMaterial({
-        color: '#3aa6bd',
-        roughness: 0.2,
-        metalness: 0.1,
+      fall: new MeshBasicMaterial({
+        color: '#8bd8eb',
         transparent: true,
         opacity: 0.78,
-      }),
-      fall: new MeshBasicMaterial({
-        color: '#d9f2f7',
-        transparent: true,
-        opacity: 0.8,
       }),
     }),
     []
@@ -767,9 +869,8 @@ export function MazeArena({ registerSyncedBody }: MazeArenaProps) {
 
   return (
     <group>
-      {/* Visuals: a handful of draw calls for the whole map */}
       <Instanced
-        items={ARENA.render}
+        items={ARENA.solids}
         geometry={geo.box}
         material={mats.stone}
         castShadow
@@ -793,7 +894,6 @@ export function MazeArena({ registerSyncedBody }: MazeArenaProps) {
         receiveShadow={false}
       />
 
-      {/* Physics: ONE fixed body, many cuboid colliders */}
       <RigidBody type="fixed" colliders={false} name="fixed-wall">
         {ARENA.solids.map((b, i) => (
           <CuboidCollider
@@ -805,23 +905,10 @@ export function MazeArena({ registerSyncedBody }: MazeArenaProps) {
         ))}
       </RigidBody>
 
-      {/* Pool + waterfall: sealed inside the basin, nobody can walk through */}
-      <mesh
-        position={[-45, 0.9, -26]}
-        rotation={[-Math.PI / 2, 0, 0]}
-        material={mats.water}
-      >
-        <planeGeometry args={[13.8, 16]} />
-      </mesh>
-      <mesh
-        position={[-51.8, 6, -26]}
-        rotation={[0, Math.PI / 2, 0]}
-        material={mats.fall}
-      >
-        <planeGeometry args={[7, 12]} />
+      <mesh position={[-38, 4.75, -45.55]} material={mats.fall}>
+        <planeGeometry args={[6.5, 8.2]} />
       </mesh>
 
-      {/* Movable, network-synced crates */}
       {MOVABLE_CRATES.map((c) => (
         <MovableCrate
           key={c.id}

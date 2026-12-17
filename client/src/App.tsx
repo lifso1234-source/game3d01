@@ -340,7 +340,7 @@ export function App(): ReactElement {
 
       <Canvas
         shadows
-        dpr={[1, 1]}
+        dpr={[1, 1.5]}
         style={{ touchAction: 'none' }}
         camera={{ position: [0, 8, 12], fov: 50 }}
       >
@@ -352,7 +352,7 @@ export function App(): ReactElement {
           position={[25, 55, 20]}
           intensity={1.55}
           castShadow
-          shadow-mapSize={[512, 512]}
+          shadow-mapSize={[1024, 1024]}
           shadow-camera-left={-65}
           shadow-camera-right={65}
           shadow-camera-top={65}
@@ -370,7 +370,7 @@ export function App(): ReactElement {
           />
         ))}
 
-        <Physics gravity={[0, -15, 0]}>
+        <Physics gravity={[0, -15, 0]} timeStep="vary">
           <PhysicsObjectsSync
             bodiesRef={syncedBodiesRef}
             remoteUpdatesRef={remoteUpdatesRef}

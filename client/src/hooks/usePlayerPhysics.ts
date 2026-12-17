@@ -32,6 +32,7 @@ interface UsePlayerPhysicsParams {
 
 const MOVE_SPEED = 9.5;
 const JUMP_FORCE = 9.6;
+const CAM_DIST = 8.5;
 const NET_SYNC_INTERVAL_MS = 40;
 const EMPTY_SHAKE_MS = 170;
 const COYOTE_TIME_MS = 90;
@@ -154,19 +155,19 @@ export function usePlayerPhysics({
     const vel = body.linvel();
     let nextY = vel.y;
 
-    if (!groundRayRef.current) {
-      groundRayRef.current = new rapier.Ray(
-        { x: 0, y: 0, z: 0 },
-        { x: 0, y: -1, z: 0 }
-      );
-    }
-
-    const gRay = groundRayRef.current;
-    gRay.origin.x = pos.x;
-    gRay.origin.y = pos.y;
-    gRay.origin.z = pos.z;
-
     if (vel.y <= 0.2) {
+      if (!groundRayRef.current) {
+        groundRayRef.current = new rapier.Ray(
+          { x: 0, y: 0, z: 0 },
+          { x: 0, y: -1, z: 0 }
+        );
+      }
+
+      const gRay = groundRayRef.current;
+      gRay.origin.x = pos.x;
+      gRay.origin.y = pos.y;
+      gRay.origin.z = pos.z;
+
       const groundHit = world.castRay(
         gRay,
         0.72,
@@ -191,12 +192,9 @@ export function usePlayerPhysics({
       lastGroundedAtRef.current = 0;
     } else if (
       !isGrounded.current &&
-      vel.y <= 0.8 &&
+      vel.y < -0.5 &&
       (moveX !== 0 || moveZ !== 0)
     ) {
-      // Prevent slow-scraping down a low step/lip when jumping close to a ledge:
-      // if there is a solid hit at foot level (pos.y - 0.35) but clear space just above (pos.y + 0.55),
-      // give a gentle upward hop so you clear the lip cleanly instead of dragging down.
       if (!ledgeProbeRayRef.current) {
         ledgeProbeRayRef.current = new rapier.Ray(
           { x: 0, y: 0, z: 0 },
@@ -272,14 +270,16 @@ export function usePlayerPhysics({
       return;
     }
 
-    playerTransformRef.current = {
-      position: [pos.x, pos.y, pos.z],
-      direction: [forwardVec.current.x, 0, forwardVec.current.z],
-    };
+    const pt = playerTransformRef.current;
+    pt.position[0] = pos.x;
+    pt.position[1] = pos.y;
+    pt.position[2] = pos.z;
+    pt.direction[0] = forwardVec.current.x;
+    pt.direction[1] = 0;
+    pt.direction[2] = forwardVec.current.z;
 
-    const camDist = 8.5;
-    const horizontalDist = camDist * Math.cos(pitchRef.current);
-    const verticalOffset = 2.2 + camDist * Math.sin(pitchRef.current);
+    const horizontalDist = CAM_DIST * Math.cos(pitchRef.current);
+    const verticalOffset = 2.2 + CAM_DIST * Math.sin(pitchRef.current);
 
     camOffset.current.set(
       Math.sin(yaw) * horizontalDist,
@@ -288,9 +288,14 @@ export function usePlayerPhysics({
     );
 
     camTarget.current.set(pos.x, pos.y + 0.9, pos.z);
+    const camAlpha = 1 - Math.exp(-15 * dt);
+    const desiredX = camTarget.current.x + camOffset.current.x;
+    const desiredY = camTarget.current.y + camOffset.current.y;
+    const desiredZ = camTarget.current.z + camOffset.current.z;
+    camera.position.x += (desiredX - camera.position.x) * camAlpha;
+    camera.position.y += (desiredY - camera.position.y) * camAlpha;
+    camera.position.z += (desiredZ - camera.position.z) * camAlpha;
     camera.lookAt(camTarget.current);
-    camTarget.current.add(camOffset.current);
-    camera.position.lerp(camTarget.current, 0.25);
 
     const shakeLeft = emptyShakeUntilRef
       ? Math.max(0, emptyShakeUntilRef.current - now)

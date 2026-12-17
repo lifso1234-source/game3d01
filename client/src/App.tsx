@@ -20,6 +20,7 @@ import { LaserBeam } from './entities/LaserBeam';
 import { DynamicProp } from './entities/DynamicProp';
 import { MazeArena } from './entities/MazeArena';
 import { RemotePlayer } from './entities/RemotePlayer';
+import { HealthPacksManager } from './entities/HealthPack';
 import { SpawnMenu } from './ui/SpawnMenu';
 import { MobileControls, type MobileInputState } from './ui/MobileControls';
 import { WeaponBar } from './ui/WeaponBar';
@@ -159,61 +160,6 @@ export function App(): ReactElement {
   const emptyShakeUntilRef = useRef(0);
   const [emptyShakeUntil, setEmptyShakeUntil] = useState(0);
 
-  const triggerEmptyShake = useCallback(() => {
-    const until = Math.max(
-      emptyShakeUntilRef.current,
-      performance.now() + EMPTY_SHAKE_MS
-    );
-    emptyShakeUntilRef.current = until;
-    setEmptyShakeUntil(until);
-  }, []);
-
-  const floorAssets = useMemo(() => createJungleFloorMaterial(), []);
-
-  useEffect(() => {
-    return () => {
-      floorAssets.texture.dispose();
-      floorAssets.material.dispose();
-    };
-  }, [floorAssets]);
-
-  const playerTransformRef = useRef<{
-    position: [number, number, number];
-    direction: [number, number, number];
-  }>({
-    position: [0, 2, 0],
-    direction: [0, 0, -1],
-  });
-
-  const spawnClampRef = useRef<
-    ((maxDist: number, halfDepth: number) => number | null) | null
-  >(null);
-  const lastBuildAtRef = useRef(0);
-
-  const mobileInputRef = useRef<MobileInputState>({ moveX: 0, moveY: 0 });
-  const mobileActionsRef = useRef<{ jump: () => void; shoot: () => void }>({
-    jump: () => { },
-    shoot: () => { },
-  });
-
-  const registerSyncedBody = useCallback(
-    (id: string, body: RapierRigidBody | null) => {
-      if (body) {
-        syncedBodiesRef.current.set(id, body);
-      } else {
-        syncedBodiesRef.current.delete(id);
-      }
-    },
-    []
-  );
-
-  const registerMobileActions = useCallback(
-    (actions: { jump: () => void; shoot: () => void }) => {
-      mobileActionsRef.current = actions;
-    },
-    []
-  );
-
   const {
     objects,
     myCount,
@@ -252,6 +198,103 @@ export function App(): ReactElement {
     replaceAllObjects,
     remoteUpdatesRef,
   });
+
+  const healthPackCooldownsRef = useRef<Record<string, number>>({});
+  const playerHpRef = useRef(100);
+
+  useEffect(() => {
+    if (typeof stats?.hp === 'number') {
+      playerHpRef.current = stats.hp;
+    }
+  }, [stats?.hp]);
+
+  useEffect(() => {
+    const onConsumed = (payload: { packId?: string; cooldownMs?: number }) => {
+      if (!payload?.packId) return;
+      healthPackCooldownsRef.current[payload.packId] =
+        typeof payload.cooldownMs === 'number' ? payload.cooldownMs : 60_000;
+    };
+
+    const onSync = (cooldowns: Record<string, number>) => {
+      if (!cooldowns || typeof cooldowns !== 'object') return;
+      Object.assign(healthPackCooldownsRef.current, cooldowns);
+    };
+
+    socket.on('healthPack:consumed', onConsumed);
+    socket.on('healthPack:sync', onSync);
+
+    return () => {
+      socket.off('healthPack:consumed', onConsumed);
+      socket.off('healthPack:sync', onSync);
+    };
+  }, []);
+
+  const handleRequestHealthPackClaim = useCallback((packId: string) => {
+    socket.emit(
+      'healthPack:claim',
+      { packId },
+      (res?: { ok?: boolean; hp?: number }) => {
+        if (res?.ok && typeof res.hp === 'number') {
+          playerHpRef.current = Math.min(100, res.hp);
+        }
+      }
+    );
+  }, []);
+
+  const triggerEmptyShake = useCallback(() => {
+    const until = Math.max(
+      emptyShakeUntilRef.current,
+      performance.now() + EMPTY_SHAKE_MS
+    );
+    emptyShakeUntilRef.current = until;
+    setEmptyShakeUntil(until);
+  }, []);
+
+  const floorAssets = useMemo(() => createJungleFloorMaterial(), []);
+
+  useEffect(() => {
+    return () => {
+      floorAssets.texture.dispose();
+      floorAssets.material.dispose();
+    };
+  }, [floorAssets]);
+
+  const playerTransformRef = useRef<{
+    position: [number, number, number];
+    direction: [number, number, number];
+  }>({
+    position: [0, 2, 0],
+    direction: [0, 0, -1],
+  });
+
+  const spawnClampRef = useRef<
+    ((maxDist: number, halfDepth: number) => number | null) | null
+  >(null);
+  const lastBuildAtRef = useRef(0);
+
+  const mobileInputRef = useRef<MobileInputState>({ moveX: 0, moveY: 0 });
+  const mobileActionsRef = useRef<{ jump: () => void; shoot: () => void }>({
+    jump: () => {},
+    shoot: () => {},
+  });
+
+  const registerSyncedBody = useCallback(
+    (id: string, body: RapierRigidBody | null) => {
+      if (body) {
+        syncedBodiesRef.current.set(id, body);
+      } else {
+        syncedBodiesRef.current.delete(id);
+      }
+    },
+    []
+  );
+
+  const registerMobileActions = useCallback(
+    (actions: { jump: () => void; shoot: () => void }) => {
+      mobileActionsRef.current = actions;
+    },
+    []
+  );
 
   const handleAddInFront = useCallback(
     (config: Omit<SpawnConfig, 'position' | 'rotationY'>) => {
@@ -402,6 +445,17 @@ export function App(): ReactElement {
 
           <MazeArena registerSyncedBody={registerSyncedBody} />
 
+          <HealthPacksManager
+            playerPosRef={{
+              get current() {
+                return playerTransformRef.current.position;
+              },
+            }}
+            getPlayerHp={() => playerHpRef.current}
+            onRequestClaim={handleRequestHealthPackClaim}
+            externalCooldownsRef={healthPackCooldownsRef}
+          />
+
           {bullets.map((b) => (
             <Bullet
               key={b.id}
@@ -432,5 +486,3 @@ export function App(): ReactElement {
     </>
   );
 }
-
-export default App;

@@ -16,6 +16,19 @@ import {
   type SyncedTransform,
 } from "../config/arenaConfig";
 
+const HEALTH_PACK_RESPAWN_MS = 60_000;
+const HEALTH_PACK_HEAL_AMOUNT = 50;
+const MAX_PLAYER_HP = 100;
+const VALID_PACK_IDS = new Set([
+  "hp-plaza-north",
+  "hp-east-ledge",
+  "hp-west-shrine",
+  "hp-south-plaza",
+]);
+
+// Shared across all connected sockets so one player's pickup locks that pack for 60s for everyone.
+const healthPackRespawnAt = new Map<string, number>();
+
 interface ArenaHandlerDeps {
   io: Server;
   playerRepo: Repository<PlayerRecord>;
@@ -41,6 +54,71 @@ export function registerArenaHandlers(
     pendingLoadouts,
     activePropsByPlayer,
   } = deps;
+
+  function getHealthPackCooldownsPayload(): Record<string, number> {
+    const now = Date.now();
+    const payload: Record<string, number> = {};
+    for (const [packId, respawnAt] of healthPackRespawnAt.entries()) {
+      if (respawnAt > now) {
+        payload[packId] = respawnAt - now;
+      } else {
+        healthPackRespawnAt.delete(packId);
+      }
+    }
+    return payload;
+  }
+
+  socket.emit("healthPack:sync", getHealthPackCooldownsPayload());
+
+  socket.on(
+    "healthPack:claim",
+    (
+      payload: { packId?: unknown },
+      ack?: (res: { ok: boolean; hp?: number; remainingMs?: number }) => void,
+    ) => {
+      const packId = typeof payload?.packId === "string" ? payload.packId : "";
+      if (!VALID_PACK_IDS.has(packId)) {
+        ack?.({ ok: false });
+        return;
+      }
+
+      const now = Date.now();
+      const currentRespawnAt = healthPackRespawnAt.get(packId) ?? 0;
+      if (currentRespawnAt > now) {
+        ack?.({ ok: false, remainingMs: currentRespawnAt - now });
+        return;
+      }
+
+      const player = livePlayers.get(socket.id);
+      if (!player) {
+        ack?.({ ok: false });
+        return;
+      }
+
+      if (player.hp >= MAX_PLAYER_HP) {
+        ack?.({ ok: false, hp: player.hp });
+        return;
+      }
+
+      const nextHp = Math.min(MAX_PLAYER_HP, player.hp + HEALTH_PACK_HEAL_AMOUNT);
+      player.hp = nextHp;
+
+      healthPackRespawnAt.set(packId, now + HEALTH_PACK_RESPAWN_MS);
+
+      io.emit("healthPack:consumed", {
+        packId,
+        cooldownMs: HEALTH_PACK_RESPAWN_MS,
+      });
+
+      io.emit("player:hp", {
+        socketId: socket.id,
+        hp: nextHp,
+        knockback: [0, 0, 0],
+      });
+
+      ack?.({ ok: true, hp: nextHp });
+    },
+  );
 
   const respawnPlayer = (victim: LivePlayer, killer?: LivePlayer): void => {
     if (killer) {

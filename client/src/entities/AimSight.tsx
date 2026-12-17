@@ -16,6 +16,20 @@ interface AimSightProps {
   pitchRef: { current: number };
 }
 
+interface WeaponAimLimit {
+  maxRange: number;
+  maxPitchOffset: number;
+}
+
+export const WEAPON_AIM_LIMITS: Record<number, WeaponAimLimit> = {
+  1: { maxRange: 38, maxPitchOffset: 0.35 },
+  2: { maxRange: 18, maxPitchOffset: 0.45 },
+  3: { maxRange: 42, maxPitchOffset: 0.28 },
+  4: { maxRange: 26, maxPitchOffset: 0.40 },
+  5: { maxRange: 75, maxPitchOffset: 0.16 },
+  6: { maxRange: 55, maxPitchOffset: 0.25 },
+};
+
 export function AimSight({
   weaponId,
   bodyRef,
@@ -24,6 +38,10 @@ export function AimSight({
 }: AimSightProps): ReactElement {
   const { rapier, world } = useRapier();
   const sight = getSightConfig(weaponId);
+  const limit = WEAPON_AIM_LIMITS[weaponId] ?? WEAPON_AIM_LIMITS[1];
+  const effectiveRange = Math.min(sight.range || limit.maxRange, limit.maxRange);
+  const showConeLines = Boolean(sight.spreadAngle && sight.spreadAngle > 0);
+  const coneHalfAngle = sight.spreadAngle ?? 0;
 
   const rayRef = useRef<InstanceType<typeof rapier.Ray> | null>(null);
   const impactDotRef = useRef<THREE.Mesh | null>(null);
@@ -51,10 +69,10 @@ export function AimSight({
 
     return {
       centerLine: buildLine(0.88),
-      leftConeLine: sight.spreadAngle ? buildLine(0.45) : null,
-      rightConeLine: sight.spreadAngle ? buildLine(0.45) : null,
+      leftConeLine: showConeLines ? buildLine(0.45) : null,
+      rightConeLine: showConeLines ? buildLine(0.45) : null,
     };
-  }, [sight]);
+  }, [sight, showConeLines]);
 
   useEffect(() => {
     return () => {
@@ -79,14 +97,18 @@ export function AimSight({
     }
 
     const pos = body.translation();
-    const yaw = yawRef.current;
-    const pitch = pitchRef.current;
+    const lookYaw = yawRef.current;
+    const clampedPitch = THREE.MathUtils.clamp(
+      pitchRef.current * 0.45,
+      -limit.maxPitchOffset,
+      limit.maxPitchOffset
+    );
 
     const aimDir = aimDirRef.current
       .set(
-        -Math.sin(yaw) * Math.cos(pitch * 0.45),
-        -Math.sin(pitch * 0.45) + 0.04,
-        -Math.cos(yaw) * Math.cos(pitch * 0.45)
+        -Math.sin(lookYaw) * Math.cos(clampedPitch),
+        -Math.sin(clampedPitch) + 0.04,
+        -Math.cos(lookYaw) * Math.cos(clampedPitch)
       )
       .normalize();
 
@@ -104,14 +126,14 @@ export function AimSight({
 
     const hit = world.castRay(
       ray,
-      sight.range,
+      effectiveRange,
       true,
       undefined,
       undefined,
       undefined,
       body
     );
-    const dist = hit ? hit.timeOfImpact : sight.range;
+    const dist = hit ? Math.min(hit.timeOfImpact, effectiveRange) : effectiveRange;
 
     const updateSegment = (
       line: THREE.Line,
@@ -145,15 +167,15 @@ export function AimSight({
       }
     }
 
-    if (sight.spreadAngle && leftConeLine && rightConeLine) {
+    if (showConeLines && coneHalfAngle > 0 && leftConeLine && rightConeLine) {
       sideDirRef.current
         .copy(aimDir)
-        .applyAxisAngle(upAxisRef.current, sight.spreadAngle);
+        .applyAxisAngle(upAxisRef.current, coneHalfAngle);
       updateSegment(leftConeLine, sideDirRef.current, dist);
 
       sideDirRef.current
         .copy(aimDir)
-        .applyAxisAngle(upAxisRef.current, -sight.spreadAngle);
+        .applyAxisAngle(upAxisRef.current, -coneHalfAngle);
       updateSegment(rightConeLine, sideDirRef.current, dist);
     }
   });

@@ -88,43 +88,80 @@ function PhysicsObjectsSync({
   remoteUpdatesRef: { current: UpdateMap };
 }): null {
   const lastBroadcast = useRef(0);
+  const movedBufferRef = useRef<SyncedTransform[]>([]);
+  const propTargetsRef = useRef(new Map());
 
-  useFrame(() => {
-    if (remoteUpdatesRef.current.size > 0) {
-      remoteUpdatesRef.current.forEach((update, id) => {
-        const rb = bodiesRef.current.get(id);
-        if (rb && rb.isValid()) {
-          rb.setTranslation(
-            {
-              x: update.position[0],
-              y: update.position[1],
-              z: update.position[2],
-            },
-            true
-          );
-          rb.setRotation(
-            {
-              x: update.quaternion[0],
-              y: update.quaternion[1],
-              z: update.quaternion[2],
-              w: update.quaternion[3],
-            },
-            true
-          );
-          rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
-          rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
-        }
+  useFrame((_state, delta) => {
+    const dt = Math.min(delta, 0.05);
+    const now = performance.now();
+    const targets = propTargetsRef.current;
+
+    const updates = remoteUpdatesRef.current;
+    if (updates.size > 0) {
+      updates.forEach((update, id) => {
+        targets.set(id, {
+          pos: [update.position[0], update.position[1], update.position[2]],
+          quat: [
+            update.quaternion[0],
+            update.quaternion[1],
+            update.quaternion[2],
+            update.quaternion[3],
+          ],
+          suppressBroadcastUntil: now + 180,
+        });
       });
-      remoteUpdatesRef.current.clear();
+      updates.clear();
     }
 
-    const now = performance.now();
+    const alpha = 1 - Math.exp(-18 * dt);
+
+    targets.forEach((target, id) => {
+      const rb = bodiesRef.current.get(id);
+      if (!rb || !rb.isValid()) {
+        targets.delete(id);
+        return;
+      }
+
+      const t = rb.translation();
+      const nx = t.x + (target.pos[0] - t.x) * alpha;
+      const ny = t.y + (target.pos[1] - t.y) * alpha;
+      const nz = t.z + (target.pos[2] - t.z) * alpha;
+
+      rb.setTranslation({ x: nx, y: ny, z: nz }, true);
+      rb.setRotation(
+        {
+          x: target.quat[0],
+          y: target.quat[1],
+          z: target.quat[2],
+          w: target.quat[3],
+        },
+        true
+      );
+      rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
+
+      const dx = target.pos[0] - nx;
+      const dy = target.pos[1] - ny;
+      const dz = target.pos[2] - nz;
+      if (
+        dx * dx + dy * dy + dz * dz < 0.0004 &&
+        now > target.suppressBroadcastUntil
+      ) {
+        targets.delete(id);
+      }
+    });
+
     if (now - lastBroadcast.current < 80) return;
     lastBroadcast.current = now;
 
-    const moved: SyncedTransform[] = [];
+    const moved = movedBufferRef.current;
+    moved.length = 0;
+
     bodiesRef.current.forEach((rb, id) => {
       if (!rb.isValid() || rb.isSleeping()) return;
+      const activeTarget = targets.get(id);
+      if (activeTarget && now <= activeTarget.suppressBroadcastUntil) return;
+
       const v = rb.linvel();
       const av = rb.angvel();
       const speedSq =
@@ -135,7 +172,7 @@ function PhysicsObjectsSync({
         av.y * av.y +
         av.z * av.z;
 
-      if (speedSq > 0.15) {
+      if (speedSq > 0.25) {
         const t = rb.translation();
         const r = rb.rotation();
         moved.push({

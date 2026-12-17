@@ -65,6 +65,7 @@ export function usePlayerPhysics({
   const spawnRayRef = useRef<InstanceType<typeof rapier.Ray> | null>(null);
   const ledgeProbeRayRef = useRef<InstanceType<typeof rapier.Ray> | null>(null);
   const lastGroundedAtRef = useRef(0);
+  const stepProbeRayRef = useRef<InstanceType<typeof rapier.Ray> | null>(null);
 
   useEffect(() => {
     if (!spawnClampRef) return;
@@ -236,6 +237,70 @@ export function usePlayerPhysics({
 
       if (lowHit !== null && highHit === null) {
         nextY = Math.max(nextY, 5.2);
+      }
+    }
+
+    const horizSpeedSq = moveX * moveX + moveZ * moveZ;
+    if (!jumpQueued.current && horizSpeedSq > 0.0001 && vel.y <= 2.5) {
+      if (!stepProbeRayRef.current) {
+        stepProbeRayRef.current = new rapier.Ray(
+          { x: 0, y: 0, z: 0 },
+          { x: 0, y: 0, z: -1 }
+        );
+      }
+
+      const invLen = 1 / Math.sqrt(horizSpeedSq);
+      const dirX = moveX * invLen;
+      const dirZ = moveZ * invLen;
+      const probe = stepProbeRayRef.current;
+
+      // Check ankle/step lip ahead; if blocked low but clear above, scale lift by step clearance.
+      probe.origin.x = pos.x;
+      probe.origin.y = pos.y - 0.35;
+      probe.origin.z = pos.z;
+      probe.dir.x = dirX;
+      probe.dir.y = 0;
+      probe.dir.z = dirZ;
+
+      const lowHit = world.castRay(
+        probe,
+        0.72,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        body
+      );
+
+      if (lowHit !== null) {
+        const maxStepHeight = 0.62
+        const probeSteps = 3;
+        let clearHeight: number | null = null;
+
+        for (let i = 1; i <= probeSteps; i++) {
+          const hOffset = (maxStepHeight * i) / probeSteps;
+          probe.origin.y = pos.y - 0.35 + hOffset;
+          const upperHit = world.castRay(
+            probe,
+            0.72,
+            true,
+            undefined,
+            undefined,
+            undefined,
+            body
+          );
+          if (upperHit === null) {
+            clearHeight = hOffset;
+            break;
+          }
+        }
+
+        if (clearHeight !== null) {
+          // Gravity in App.tsx is 15; v = sqrt(2 * g * h) lifts cleanly to step height.
+          const requiredVy = Math.min(8.5, Math.sqrt(2 * 15 * (clearHeight + 0.12)));
+          nextY = Math.max(nextY, requiredVy);
+          isGrounded.current = false;
+        }
       }
     }
 

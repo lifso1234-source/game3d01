@@ -20,6 +20,7 @@ import { LaserBeam } from './entities/LaserBeam';
 import { DynamicProp } from './entities/DynamicProp';
 import { MazeArena } from './entities/MazeArena';
 import { RemotePlayer } from './entities/RemotePlayer';
+import { HealthPacksManager } from './entities/HealthPack';
 import { SpawnMenu } from './ui/SpawnMenu';
 import { MobileControls, type MobileInputState } from './ui/MobileControls';
 import { WeaponBar } from './ui/WeaponBar';
@@ -87,43 +88,80 @@ function PhysicsObjectsSync({
   remoteUpdatesRef: { current: UpdateMap };
 }): null {
   const lastBroadcast = useRef(0);
+  const movedBufferRef = useRef<SyncedTransform[]>([]);
+  const propTargetsRef = useRef(new Map());
 
-  useFrame(() => {
-    if (remoteUpdatesRef.current.size > 0) {
-      remoteUpdatesRef.current.forEach((update, id) => {
-        const rb = bodiesRef.current.get(id);
-        if (rb && rb.isValid()) {
-          rb.setTranslation(
-            {
-              x: update.position[0],
-              y: update.position[1],
-              z: update.position[2],
-            },
-            true
-          );
-          rb.setRotation(
-            {
-              x: update.quaternion[0],
-              y: update.quaternion[1],
-              z: update.quaternion[2],
-              w: update.quaternion[3],
-            },
-            true
-          );
-          rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
-          rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
-        }
+  useFrame((_state, delta) => {
+    const dt = Math.min(delta, 0.05);
+    const now = performance.now();
+    const targets = propTargetsRef.current;
+
+    const updates = remoteUpdatesRef.current;
+    if (updates.size > 0) {
+      updates.forEach((update, id) => {
+        targets.set(id, {
+          pos: [update.position[0], update.position[1], update.position[2]],
+          quat: [
+            update.quaternion[0],
+            update.quaternion[1],
+            update.quaternion[2],
+            update.quaternion[3],
+          ],
+          suppressBroadcastUntil: now + 180,
+        });
       });
-      remoteUpdatesRef.current.clear();
+      updates.clear();
     }
 
-    const now = performance.now();
+    const alpha = 1 - Math.exp(-18 * dt);
+
+    targets.forEach((target, id) => {
+      const rb = bodiesRef.current.get(id);
+      if (!rb || !rb.isValid()) {
+        targets.delete(id);
+        return;
+      }
+
+      const t = rb.translation();
+      const nx = t.x + (target.pos[0] - t.x) * alpha;
+      const ny = t.y + (target.pos[1] - t.y) * alpha;
+      const nz = t.z + (target.pos[2] - t.z) * alpha;
+
+      rb.setTranslation({ x: nx, y: ny, z: nz }, true);
+      rb.setRotation(
+        {
+          x: target.quat[0],
+          y: target.quat[1],
+          z: target.quat[2],
+          w: target.quat[3],
+        },
+        true
+      );
+      rb.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      rb.setAngvel({ x: 0, y: 0, z: 0 }, true);
+
+      const dx = target.pos[0] - nx;
+      const dy = target.pos[1] - ny;
+      const dz = target.pos[2] - nz;
+      if (
+        dx * dx + dy * dy + dz * dz < 0.0004 &&
+        now > target.suppressBroadcastUntil
+      ) {
+        targets.delete(id);
+      }
+    });
+
     if (now - lastBroadcast.current < 80) return;
     lastBroadcast.current = now;
 
-    const moved: SyncedTransform[] = [];
+    const moved = movedBufferRef.current;
+    moved.length = 0;
+
     bodiesRef.current.forEach((rb, id) => {
       if (!rb.isValid() || rb.isSleeping()) return;
+      const activeTarget = targets.get(id);
+      if (activeTarget && now <= activeTarget.suppressBroadcastUntil) return;
+
       const v = rb.linvel();
       const av = rb.angvel();
       const speedSq =
@@ -134,7 +172,7 @@ function PhysicsObjectsSync({
         av.y * av.y +
         av.z * av.z;
 
-      if (speedSq > 0.15) {
+      if (speedSq > 0.25) {
         const t = rb.translation();
         const r = rb.rotation();
         moved.push({
@@ -158,61 +196,6 @@ export function App(): ReactElement {
   const remoteUpdatesRef = useRef<UpdateMap>(new Map());
   const emptyShakeUntilRef = useRef(0);
   const [emptyShakeUntil, setEmptyShakeUntil] = useState(0);
-
-  const triggerEmptyShake = useCallback(() => {
-    const until = Math.max(
-      emptyShakeUntilRef.current,
-      performance.now() + EMPTY_SHAKE_MS
-    );
-    emptyShakeUntilRef.current = until;
-    setEmptyShakeUntil(until);
-  }, []);
-
-  const floorAssets = useMemo(() => createJungleFloorMaterial(), []);
-
-  useEffect(() => {
-    return () => {
-      floorAssets.texture.dispose();
-      floorAssets.material.dispose();
-    };
-  }, [floorAssets]);
-
-  const playerTransformRef = useRef<{
-    position: [number, number, number];
-    direction: [number, number, number];
-  }>({
-    position: [0, 2, 0],
-    direction: [0, 0, -1],
-  });
-
-  const spawnClampRef = useRef<
-    ((maxDist: number, halfDepth: number) => number | null) | null
-  >(null);
-  const lastBuildAtRef = useRef(0);
-
-  const mobileInputRef = useRef<MobileInputState>({ moveX: 0, moveY: 0 });
-  const mobileActionsRef = useRef<{ jump: () => void; shoot: () => void }>({
-    jump: () => { },
-    shoot: () => { },
-  });
-
-  const registerSyncedBody = useCallback(
-    (id: string, body: RapierRigidBody | null) => {
-      if (body) {
-        syncedBodiesRef.current.set(id, body);
-      } else {
-        syncedBodiesRef.current.delete(id);
-      }
-    },
-    []
-  );
-
-  const registerMobileActions = useCallback(
-    (actions: { jump: () => void; shoot: () => void }) => {
-      mobileActionsRef.current = actions;
-    },
-    []
-  );
 
   const {
     objects,
@@ -252,6 +235,103 @@ export function App(): ReactElement {
     replaceAllObjects,
     remoteUpdatesRef,
   });
+
+  const healthPackCooldownsRef = useRef<Record<string, number>>({});
+  const playerHpRef = useRef(100);
+
+  useEffect(() => {
+    if (typeof stats?.hp === 'number') {
+      playerHpRef.current = stats.hp;
+    }
+  }, [stats?.hp]);
+
+  useEffect(() => {
+    const onConsumed = (payload: { packId?: string; cooldownMs?: number }) => {
+      if (!payload?.packId) return;
+      healthPackCooldownsRef.current[payload.packId] =
+        typeof payload.cooldownMs === 'number' ? payload.cooldownMs : 60_000;
+    };
+
+    const onSync = (cooldowns: Record<string, number>) => {
+      if (!cooldowns || typeof cooldowns !== 'object') return;
+      Object.assign(healthPackCooldownsRef.current, cooldowns);
+    };
+
+    socket.on('healthPack:consumed', onConsumed);
+    socket.on('healthPack:sync', onSync);
+
+    return () => {
+      socket.off('healthPack:consumed', onConsumed);
+      socket.off('healthPack:sync', onSync);
+    };
+  }, []);
+
+  const handleRequestHealthPackClaim = useCallback((packId: string) => {
+    socket.emit(
+      'healthPack:claim',
+      { packId },
+      (res?: { ok?: boolean; hp?: number }) => {
+        if (res?.ok && typeof res.hp === 'number') {
+          playerHpRef.current = Math.min(100, res.hp);
+        }
+      }
+    );
+  }, []);
+
+  const triggerEmptyShake = useCallback(() => {
+    const until = Math.max(
+      emptyShakeUntilRef.current,
+      performance.now() + EMPTY_SHAKE_MS
+    );
+    emptyShakeUntilRef.current = until;
+    setEmptyShakeUntil(until);
+  }, []);
+
+  const floorAssets = useMemo(() => createJungleFloorMaterial(), []);
+
+  useEffect(() => {
+    return () => {
+      floorAssets.texture.dispose();
+      floorAssets.material.dispose();
+    };
+  }, [floorAssets]);
+
+  const playerTransformRef = useRef<{
+    position: [number, number, number];
+    direction: [number, number, number];
+  }>({
+    position: [0, 2, 0],
+    direction: [0, 0, -1],
+  });
+
+  const spawnClampRef = useRef<
+    ((maxDist: number, halfDepth: number) => number | null) | null
+  >(null);
+  const lastBuildAtRef = useRef(0);
+
+  const mobileInputRef = useRef<MobileInputState>({ moveX: 0, moveY: 0 });
+  const mobileActionsRef = useRef<{ jump: () => void; shoot: () => void }>({
+    jump: () => {},
+    shoot: () => {},
+  });
+
+  const registerSyncedBody = useCallback(
+    (id: string, body: RapierRigidBody | null) => {
+      if (body) {
+        syncedBodiesRef.current.set(id, body);
+      } else {
+        syncedBodiesRef.current.delete(id);
+      }
+    },
+    []
+  );
+
+  const registerMobileActions = useCallback(
+    (actions: { jump: () => void; shoot: () => void }) => {
+      mobileActionsRef.current = actions;
+    },
+    []
+  );
 
   const handleAddInFront = useCallback(
     (config: Omit<SpawnConfig, 'position' | 'rotationY'>) => {
@@ -340,7 +420,7 @@ export function App(): ReactElement {
 
       <Canvas
         shadows
-        dpr={[1, 1]}
+        dpr={[1, 1.5]}
         style={{ touchAction: 'none' }}
         camera={{ position: [0, 8, 12], fov: 50 }}
       >
@@ -352,7 +432,7 @@ export function App(): ReactElement {
           position={[25, 55, 20]}
           intensity={1.55}
           castShadow
-          shadow-mapSize={[512, 512]}
+          shadow-mapSize={[1024, 1024]}
           shadow-camera-left={-65}
           shadow-camera-right={65}
           shadow-camera-top={65}
@@ -370,7 +450,7 @@ export function App(): ReactElement {
           />
         ))}
 
-        <Physics gravity={[0, -15, 0]}>
+        <Physics gravity={[0, -15, 0]} timeStep="vary">
           <PhysicsObjectsSync
             bodiesRef={syncedBodiesRef}
             remoteUpdatesRef={remoteUpdatesRef}
@@ -402,6 +482,17 @@ export function App(): ReactElement {
 
           <MazeArena registerSyncedBody={registerSyncedBody} />
 
+          <HealthPacksManager
+            playerPosRef={{
+              get current() {
+                return playerTransformRef.current.position;
+              },
+            }}
+            getPlayerHp={() => playerHpRef.current}
+            onRequestClaim={handleRequestHealthPackClaim}
+            externalCooldownsRef={healthPackCooldownsRef}
+          />
+
           {bullets.map((b) => (
             <Bullet
               key={b.id}
@@ -432,5 +523,3 @@ export function App(): ReactElement {
     </>
   );
 }
-
-export default App;

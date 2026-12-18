@@ -304,6 +304,16 @@ export function App(): ReactElement {
     direction: [0, 0, -1],
   });
 
+  const mobileLookDeltaRef = useRef<{ dx: number; dy: number }>({
+    dx: 0,
+    dy: 0,
+  });
+
+  const handleLookDelta = useCallback((dx: number, dy: number) => {
+    mobileLookDeltaRef.current.dx += dx;
+    mobileLookDeltaRef.current.dy += dy;
+  }, []);
+
   const spawnClampRef = useRef<
     ((maxDist: number, halfDepth: number) => number | null) | null
   >(null);
@@ -416,6 +426,8 @@ export function App(): ReactElement {
         inputRef={mobileInputRef}
         onJump={() => mobileActionsRef.current.jump()}
         onShoot={() => mobileActionsRef.current.shoot()}
+        onReload={handleReload}
+        onLookDelta={handleLookDelta}
       />
 
       <Canvas
@@ -467,6 +479,7 @@ export function App(): ReactElement {
             onEmptyFire={triggerEmptyShake}
             emptyShakeUntilRef={emptyShakeUntilRef}
             mobileInputRef={mobileInputRef}
+            mobileLookDeltaRef={mobileLookDeltaRef}
             registerMobileActions={registerMobileActions}
             playerTransformRef={playerTransformRef}
             spawnClampRef={spawnClampRef}

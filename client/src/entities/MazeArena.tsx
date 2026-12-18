@@ -70,7 +70,7 @@ interface Block {
 }
 
 // Global height constants shared by walls, stairs, and water
-const WALL_H = 24;      // Outer cliff wall height around the whole map
+const WALL_H = 32;      // Outer cliff wall height around the whole map
 const STEP_H = 0.5;     // Vertical height of each single stair step
 const LAKE_TOP_Y = 1.1; // Top surface height of #3 Winding River segments
 
@@ -590,17 +590,19 @@ function buildArena() {
   /*  #3 — WINDING RIVER (Flows down entire Left / West edge from #2 to #12)    */
   /* ========================================================================== */
   const riverPath: [number, number][] = [
-    [-38, -42.5],  // #2 basin south of waterfall curtain (start of #3)
+    [-39, -46.5],  // #2 basin south of waterfall curtain (start of #3)
     [-41.5, -35],  // #3 curves west past NW tree
     [-44.5, -27],  // #3 follows west cliff wall
     [-46, -18],    // #3 approaches north edge of #4 West Hall
-    [-45.5, -9],   // #3 passes along west side of #4 West Hall
-    [-46, 0],      // #3 west midpoint directly left of #18
-    [-45, 9],      // #3 passes west edge of #15 Far-Left Terrace
-    [-42.5, 18],   // #3 curves back inward south of #15
-    [-39, 27],     // #3 flows between #5 WSW Building and #12
+    [-48.5, -9],   // #3 passes along west side of #4 West Hall
+    [-49, 0],      // #3 west midpoint directly left of #18
+    [-47, 10],      // #3 passes west edge of #15 Far-Left Terrace
+    [-47, 18],   // #3 curves back inward south of #15
+    [-32, 27],     // #3 flows between #5 WSW Building and #12
     [-34, 35],     // #3 bends east toward bottom-left corner
     [-28, 42],     // #3 river mouth near #12 Far Back-Left Stilt House
+    [-25, 47],
+    [-22, 50],
   ];
   for (let i = 0; i < riverPath.length - 1; i++) {
     const [x0, z0] = riverPath[i];
@@ -667,7 +669,7 @@ function buildArena() {
     0.85,
     0.65
   );
-  ladderStairs(-30.0, -4, [-1, 0], 2.5, westHallUpperY, westHallTopY); // #4 steep stairs up to roof (y = 9.35)
+  ladderStairs(-29, -4, [-1, 0], 2.5, westHallUpperY, westHallTopY); // #4 steep stairs up to roof (y = 9.35)
   brazier(-36, -4, westHallTopY);                                      // #4 rooftop torch
 
   /* ========================================================================== */
@@ -782,13 +784,13 @@ function buildArena() {
   /* ========================================================================== */
   /*  #16 — FRONT-RIGHT GAZEBO & #17 — BACK-RIGHT PLATFORM                      */
   /* ========================================================================== */
-  miniStructure(10, -24, 6.5, 6.5, 2.5, true, [0, 1]);   // #16 Front-Right Gazebo (deck y = 2.5, solid roof cap)
-  miniStructure(8, 28, 6.0, 6.0, 1.5, false, [0, -1]);   // #17 Back-Right Platform (deck y = 1.5, open / no roof)
+  miniStructure(10, -24, 6.5, 6.5, 2.5, true);   // #16 Front-Right Gazebo (deck y = 2.5, solid roof cap)
+  miniStructure(8, 28, 6.0, 6.0, 1.5, true, [0, -1]);   // #17 Back-Right Platform (deck y = 1.5, open / no roof)
 
   /* ========================================================================== */
   /*  UNNUMBERED: LARGE WALKABLE CANOPY TREES (mapped across #1–#18 zones)      */
   /* ========================================================================== */
-  canopyTree(-45, -35, 5.0, 0);   // West bank of #3 near #2 Waterfall
+  canopyTree(-47, -39, 5.0, 0);   // West bank of #3 near #2 Waterfall
   canopyTree(-25, -44, 5.5, 0);   // Gap between #2 Waterfall cliff and #1 Main Temple
   canopyTree(-16, -15, 4.8, 0);   // Courtyard triangle between #4, #6, and #18
   canopyTree(-37, 10, 4.5, 3.0);  // Sitting ON TOP of #15 Far-Left Terrace (y = 3.0)
@@ -841,34 +843,6 @@ function buildArena() {
   crate(14, -12, 1.5);  // Note: sits inside #13 Front-Right Terrace footprint (y 0..1.5 vs 0..2.0)
   crate(22, 24, 1.5);   // Open lane between #14 Mid-Right Terrace and #8 SE Tower
   crate(-28, 22, 1.5);  // Inside ground-floor room of #5 WSW 2-Story Building
-
-  /* ========================================================================== */
-  /*  UNNUMBERED: OUTER SKYLINE PALM TREES (outside ±54 cliff walls)            */
-  /* ========================================================================== */
-  const palm = (x: number, z: number, h: number) => {
-    trunks.push({
-      p: [x, h / 2, z],
-      s: [1, h, 1],
-      c: fixedColor(PALETTE.trunk),
-    });
-    foliage.push({
-      p: [x, h + 0.2, z],
-      s: [3.6, 1, 3.6],
-      c: fixedColor(PALETTE.leaf),
-    });
-    foliage.push({
-      p: [x, h + 0.9, z],
-      s: [2.2, 0.9, 2.2],
-      c: fixedColor(PALETTE.leaf),
-    });
-  };
-  const ring: [number, number][] = [
-    [-50, -59], [-30, -60], [-10, -61], [12, -60], [32, -59], [50, -60],
-    [59, -35], [60, -10], [59, 15], [60, 38], [48, 60], [22, 59],
-    [-5, 61], [-28, 60], [-50, 59], [-60, 40], [-59, 15], [-60, -12],
-    [-59, -38],
-  ];
-  ring.forEach(([x, z]) => palm(x, z, 10 + rand() * 5));
 
   return { solids, glow, trunks, foliage };
 }
@@ -1015,9 +989,7 @@ export function MazeArena({ registerSyncedBody }: MazeArenaProps) {
         metalness: 0.02,
       }),
       fall: new MeshBasicMaterial({
-        color: '#8bd8eb',
-        transparent: true,
-        opacity: 0.78,
+        color: '#56bed8',
       }),
     }),
     []
@@ -1047,20 +1019,6 @@ export function MazeArena({ registerSyncedBody }: MazeArenaProps) {
         material={mats.glow}
         receiveShadow={false}
       />
-      {/* Outer skyline palm trunks beyond the ±54 cliff walls */}
-      <Instanced
-        items={ARENA.trunks}
-        geometry={geo.trunk}
-        material={mats.trunk}
-        receiveShadow={false}
-      />
-      {/* Outer skyline palm leaf canopies beyond the ±54 cliff walls */}
-      <Instanced
-        items={ARENA.foliage}
-        geometry={geo.leaf}
-        material={mats.foliage}
-        receiveShadow={false}
-      />
 
       {/* Combined static physics colliders matching every block in ARENA.solids */}
       <RigidBody type="fixed" colliders={false} name="fixed-wall">
@@ -1077,6 +1035,9 @@ export function MazeArena({ registerSyncedBody }: MazeArenaProps) {
 
       {/* #2 — Waterfall translucent curtain in the NW rock alcove (walk-through, no collider) */}
       <mesh position={[-38, 4.75, -45.55]} material={mats.fall}>
+        <planeGeometry args={[6.5, 8.2]} />
+      </mesh>
+            <mesh position={[-38, 13, -48.55]} material={mats.fall}>
         <planeGeometry args={[6.5, 8.2]} />
       </mesh>
 

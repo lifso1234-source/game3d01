@@ -116,8 +116,8 @@ export function Player({
 
     yawRef.current -= delta.dx * 0.0055;
     pitchRef.current = Math.max(
-      -0.35,
-      Math.min(1.05, pitchRef.current + delta.dy * 0.0045)
+      -1.4,
+      Math.min(1.4, pitchRef.current + delta.dy * 0.0045)
     );
     delta.dx = 0;
     delta.dy = 0;

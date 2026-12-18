@@ -449,7 +449,7 @@ export function App(): ReactElement {
           shadow-camera-right={65}
           shadow-camera-top={65}
           shadow-camera-bottom={-65}
-          shadow-camera-far={160}
+          shadow-camera-far={112}
         />
 
         {laserBeams.map((beam) => (
@@ -528,7 +528,7 @@ export function App(): ReactElement {
 
           <RigidBody type="fixed" name="fixed-wall">
             <mesh position={[0, -0.5, 0]} material={floorAssets.material}>
-              <boxGeometry args={[160, 1, 160]} />
+              <boxGeometry args={[112, 1, 112]} />
             </mesh>
           </RigidBody>
         </Physics>

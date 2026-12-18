@@ -25,7 +25,7 @@ function ArenaHudComponent({
           position: 'fixed',
           top: 10,
           right: 'max(12px, env(safe-area-inset-right))',
-          zIndex: 25,
+          zIndex: 60,
           padding: '6px 12px',
           background: 'rgba(15, 23, 42, 0.88)',
           border: '1px solid #334155',

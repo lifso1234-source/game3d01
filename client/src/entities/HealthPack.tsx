@@ -15,7 +15,7 @@ export interface HealthPackSpot {
 
 export const HEALTH_PACK_SPOTS: HealthPackSpot[] = [
   { id: 'hp-plaza-north', position: [0, 0.75, -9] },
-  { id: 'hp-east-ledge', position: [17, 2.25, -2] },
+  { id: 'hp-east-ledge', position: [17, 0.75, -2] },
   { id: 'hp-west-shrine', position: [-34, 0.75, -12] },
   { id: 'hp-south-plaza', position: [0, 0.75, 18] },
 ];

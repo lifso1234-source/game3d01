@@ -96,7 +96,7 @@ export function SpawnMenu({ onAdd, count }: SpawnMenuProps): ReactElement {
         position: 'fixed',
         bottom: 180,
         right: isCompact ? 'max(14px, env(safe-area-inset-right))' : 28,
-        zIndex: 25,
+        zIndex: 60,
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',

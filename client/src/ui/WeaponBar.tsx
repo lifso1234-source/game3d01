@@ -63,7 +63,9 @@ export function WeaponBar({
         background: 'rgba(15, 23, 42, 0.75)',
         border: '1px solid rgba(148, 163, 184, 0.25)',
         backdropFilter: 'blur(6px)',
-        zIndex: 25,
+        zIndex: 40,
+        pointerEvents: 'auto',
+        touchAction: 'manipulation',
         maxWidth: isMobile ? '48vw' : '92vw',
         overflowX: 'auto',
       }}
@@ -80,6 +82,7 @@ export function WeaponBar({
             key={w.id}
             type="button"
             onPointerDown={(e) => {
+              e.preventDefault();
               e.stopPropagation();
               onSelect(w.id);
             }}
@@ -96,6 +99,10 @@ export function WeaponBar({
                 : 'rgba(30, 41, 59, 0.75)',
               color: '#f8fafc',
               cursor: 'pointer',
+              touchAction: 'manipulation',
+              WebkitUserSelect: 'none',
+              userSelect: 'none',
+              WebkitTouchCallout: 'none',
               display: 'flex',
               flexDirection: 'column',
               alignItems: 'center',

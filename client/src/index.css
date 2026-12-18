@@ -16,3 +16,20 @@ body,
   touch-action: none;
   background: #090d16;
 }
+
+canvas,
+.touch-joystick,
+.touch-look-zone {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+button,
+.touch-btn {
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}

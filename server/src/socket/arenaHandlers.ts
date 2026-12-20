@@ -201,6 +201,7 @@ export function registerArenaHandlers(
           color: p.dbRecord.color,
           position: p.position,
           rotationY: p.rotationY,
+          hp: p.hp,
           weaponId: p.weaponId,
         })),
         props: savedProps,
@@ -213,6 +214,7 @@ export function registerArenaHandlers(
         color: dbRecord.color,
         position: livePlayer.position,
         rotationY: livePlayer.rotationY,
+        hp: livePlayer.hp,
         weaponId: livePlayer.weaponId,
       });
     } catch (err) {

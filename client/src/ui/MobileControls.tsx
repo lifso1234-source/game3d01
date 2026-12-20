@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useRef,
@@ -7,6 +8,8 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactElement,
 } from 'react';
+
+import { getPotionConfig, type PotionId } from '../types/potion';
 
 export interface MobileInputState {
   moveX: number;
@@ -18,19 +21,66 @@ interface MobileControlsProps {
   onJump: () => void;
   onShoot: () => void;
   onReload?: () => void;
+  reloadState?: { weaponId: number; until: number; duration: number };
+  onUsePotion?: () => void;
+  potionId?: PotionId;
+  potionState?: { activeUntil: number; cooldownUntil: number };
   onLookDelta?: (dx: number, dy: number) => void;
 }
 
 const JOYSTICK_RADIUS = 50;
 
-export function MobileControls({
+function MobileControlsComponent({
   inputRef,
   onJump,
   onShoot,
   onReload,
+  reloadState,
+  onUsePotion,
+  potionId,
+  potionState,
   onLookDelta,
 }: MobileControlsProps): ReactElement {
   const [knob, setKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [now, setNow] = useState(() => performance.now());
+
+  useEffect(() => {
+    const endAt = Math.max(
+      potionState?.activeUntil ?? 0,
+      potionState?.cooldownUntil ?? 0,
+      reloadState?.until ?? 0
+    );
+    if (performance.now() >= endAt) return;
+    setNow(performance.now());
+    const intervalMs = reloadState && reloadState.until > performance.now() ? 50 : 200;
+    const id = window.setInterval(() => {
+      const t = performance.now();
+      setNow(t);
+      if (t >= endAt) {
+        window.clearInterval(id);
+      }
+    }, intervalMs);
+    return () => window.clearInterval(id);
+  }, [potionState, reloadState]);
+
+  const reloadLeftMs = reloadState ? Math.max(0, reloadState.until - now) : 0;
+  const isReloading = reloadLeftMs > 0;
+  const reloadProgress =
+    isReloading && reloadState && reloadState.duration > 0
+      ? Math.min(1, Math.max(0, 1 - reloadLeftMs / reloadState.duration))
+      : 0;
+  const reloadHue = Math.round(reloadProgress * 120);
+  const reloadColor = `hsl(${reloadHue}, 85%, 48%)`;
+
+  const potion = getPotionConfig(potionId);
+  const potionActiveLeft = potionState
+    ? Math.max(0, potionState.activeUntil - now)
+    : 0;
+  const potionCooldownLeft = potionState
+    ? Math.max(0, potionState.cooldownUntil - now)
+    : 0;
+  const isPotionActive = potionActiveLeft > 0;
+  const isPotionCooldown = !isPotionActive && potionCooldownLeft > 0;
   const activePointerId = useRef<number | null>(null);
   const originRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const fireIntervalRef = useRef<number | null>(null);
@@ -304,33 +354,104 @@ export function MobileControls({
         {/* RLD (above JUMP, clear of FIRE and SpawnMenu) */}
         <button
           type="button"
+          disabled={isReloading}
           onPointerDown={(e) => {
             e.preventDefault();
             e.stopPropagation();
-            handleReloadPress();
+            if (!isReloading) handleReloadPress();
           }}
           style={{
             position: 'absolute',
             right: 16,
             bottom: 88,
-            width: 48,
-            height: 48,
+            width: 50,
+            height: 50,
+            padding: 3,
             borderRadius: '50%',
-            border: '2px solid #fde68a',
-            background: 'rgba(217, 119, 6, 0.84)',
-            color: '#ffffff',
-            fontWeight: 700,
-            fontSize: 11,
+            border: 'none',
+            background: isReloading
+              ? `conic-gradient(${reloadColor} ${reloadProgress * 360}deg, rgba(51, 65, 85, 0.7) 0deg)`
+              : '#fde68a',
             pointerEvents: 'auto',
             touchAction: 'none',
             WebkitUserSelect: 'none',
             WebkitTouchCallout: 'none',
-            boxShadow: '0 4px 12px rgba(0, 0, 0, 0.35)',
+            boxShadow: isReloading
+              ? `0 0 12px ${reloadColor}66`
+              : '0 4px 12px rgba(0, 0, 0, 0.35)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            transition: 'box-shadow 0.1s linear',
           }}
         >
-          RLD
+          <span
+            style={{
+              width: '100%',
+              height: '100%',
+              borderRadius: '50%',
+              background: isReloading
+                ? `hsla(${reloadHue}, 55%, 24%, 0.94)`
+                : 'rgba(217, 119, 6, 0.9)',
+              color: '#ffffff',
+              fontWeight: 800,
+              fontSize: isReloading ? 10 : 11,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            {isReloading ? `${(reloadLeftMs / 1000).toFixed(1)}s` : 'RLD'}
+          </span>
         </button>
+
+        {/* POTION (left of RLD, above FIRE) */}
+        {onUsePotion && (
+          <button
+            type="button"
+            disabled={isPotionCooldown}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              if (!isPotionCooldown) onUsePotion();
+            }}
+            style={{
+              position: 'absolute',
+              right: 88,
+              bottom: 92,
+              width: 52,
+              height: 52,
+              borderRadius: '50%',
+              border: `2px solid ${isPotionCooldown ? '#64748b' : potion.color}`,
+              background: isPotionActive
+                ? `${potion.color}cc`
+                : isPotionCooldown
+                  ? 'rgba(30, 41, 59, 0.8)'
+                  : `${potion.color}99`,
+              color: isPotionCooldown ? '#cbd5e1' : '#ffffff',
+              fontWeight: 800,
+              fontSize: 10,
+              lineHeight: 1.05,
+              pointerEvents: 'auto',
+              touchAction: 'none',
+              WebkitUserSelect: 'none',
+              WebkitTouchCallout: 'none',
+              boxShadow: isPotionActive
+                ? `0 0 16px ${potion.color}`
+                : '0 4px 12px rgba(0, 0, 0, 0.35)',
+              opacity: isPotionCooldown ? 0.72 : 1,
+            }}
+          >
+            {isPotionActive
+              ? `${Math.ceil(potionActiveLeft / 1000)}s`
+              : isPotionCooldown
+                ? `${Math.ceil(potionCooldownLeft / 1000)}s`
+                : potion.shortLabel}
+          </button>
+        )}
       </div>
     </div>
   );
 }
+
+export const MobileControls = memo(MobileControlsComponent);

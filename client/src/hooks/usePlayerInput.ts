@@ -7,6 +7,7 @@ interface UsePlayerInputParams {
   onFireWeapon: () => void;
   onReload: () => void;
   onSelectWeapon: (weaponId: number) => void;
+  onUsePotion?: () => void;
 }
 
 export interface PlayerInputRefs {
@@ -22,6 +23,7 @@ export function usePlayerInput({
   onFireWeapon,
   onReload,
   onSelectWeapon,
+  onUsePotion,
 }: UsePlayerInputParams): PlayerInputRefs {
   const keysPressed = useRef<Set<string>>(new Set());
   const yawRef = useRef(0);
@@ -54,6 +56,8 @@ export function usePlayerInput({
         onFireWeapon();
       } else if (e.code === 'KeyR') {
         onReload();
+      } else if (e.code === 'KeyQ') {
+        onUsePotion?.();
       } else if (e.code === 'Digit1') {
         onSelectWeapon(slots[0]);
       } else if (e.code === 'Digit2') {
@@ -129,6 +133,7 @@ export function usePlayerInput({
     onReload,
     onSelectWeapon,
     onTriggerJump,
+    onUsePotion,
   ]);
 
   return { keysPressed, yawRef, pitchRef };

@@ -117,6 +117,57 @@ export interface SocketJwtPayload {
   username: string;
 }
 
+export type PotionId = "jump" | "damage" | "speed" | "invisibility";
+
+export interface PotionConfig {
+  id: PotionId;
+  name: string;
+  durationMs: number;
+  cooldownMs: number;
+  multiplier?: number;
+}
+
+export const POTION_COOLDOWN_MS = 45_000;
+
+export const POTION_CONFIGS: Record<PotionId, PotionConfig> = {
+  jump: {
+    id: "jump",
+    name: "Jump Boost",
+    durationMs: 8_000,
+    cooldownMs: POTION_COOLDOWN_MS,
+    multiplier: 1.45,
+  },
+  damage: {
+    id: "damage",
+    name: "Damage",
+    durationMs: 7_000,
+    cooldownMs: POTION_COOLDOWN_MS,
+    multiplier: 1.35,
+  },
+  speed: {
+    id: "speed",
+    name: "Speed",
+    durationMs: 8_000,
+    cooldownMs: POTION_COOLDOWN_MS,
+    multiplier: 1.4,
+  },
+  invisibility: {
+    id: "invisibility",
+    name: "Invisibility",
+    durationMs: 6_000,
+    cooldownMs: POTION_COOLDOWN_MS,
+  },
+};
+
+export const VALID_POTIONS = new Set<string>(Object.keys(POTION_CONFIGS));
+
+export function parseValidPotionId(raw: unknown): PotionId {
+  if (typeof raw === "string" && VALID_POTIONS.has(raw)) {
+    return raw as PotionId;
+  }
+  return "speed";
+}
+
 export interface LivePlayer {
   socketId: string;
   dbRecord: PlayerRecord;
@@ -125,6 +176,9 @@ export interface LivePlayer {
   hp: number;
   weaponId: number;
   loadoutIds: number[];
+  potionId: PotionId;
+  potionActiveUntil?: number;
+  potionCooldownUntil?: number;
   respawnLockUntil?: number;
 }
 

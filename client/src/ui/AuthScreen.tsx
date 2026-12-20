@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { enterWithUsername, type AuthUser } from "../network/socket";
 import { DEFAULT_WEAPONS, type WeaponConfig } from "../types/weapon";
+import { POTIONS, isValidPotionId, type PotionId } from "../types/potion";
 
 interface AuthScreenProps {
   weapons?: WeaponConfig[];
@@ -8,6 +9,7 @@ interface AuthScreenProps {
     token: string,
     user: AuthUser,
     loadoutIds: number[],
+    potionId: PotionId,
   ) => void;
 }
 
@@ -32,6 +34,14 @@ export function AuthScreen({
       if (Array.isArray(saved) && saved.length === 3) return saved;
     } catch {}
     return [1, 2, 3];
+  });
+
+  const [potionId, setPotionId] = useState<PotionId>(() => {
+    try {
+      const saved = localStorage.getItem("pixele_potion");
+      if (isValidPotionId(saved)) return saved;
+    } catch {}
+    return "speed";
   });
 
   const [error, setError] = useState<string | null>(null);
@@ -69,7 +79,8 @@ export function AuthScreen({
     try {
       const { token, user } = await enterWithUsername(trimmed);
       localStorage.setItem("pixele_loadout", JSON.stringify(loadoutIds));
-      onAuthenticated(token, user, loadoutIds);
+      localStorage.setItem("pixele_potion", potionId);
+      onAuthenticated(token, user, loadoutIds, potionId);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong");
     } finally {
@@ -159,7 +170,7 @@ export function AuthScreen({
           <p
             style={{ margin: "4px 0 0", fontSize: "0.82rem", color: "#94a3b8" }}
           >
-            Enter your name and pick 3 weapons
+            Enter your name, pick 3 weapons &amp; 1 potion
           </p>
         </div>
 
@@ -277,6 +288,92 @@ export function AuthScreen({
                       }}
                     >
                       DMG {w.damage} · Ammo {w.ammo}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Potion Picker (45s cooldown) */}
+          <div>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                fontSize: "0.78rem",
+                fontWeight: 700,
+                color: "#cbd5e1",
+                marginBottom: 8,
+              }}
+            >
+              <span>SELECT POTION</span>
+              <span style={{ color: "#94a3b8", fontWeight: 600 }}>
+                45s cooldown · Press Q
+              </span>
+            </div>
+
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(2, 1fr)",
+                gap: 8,
+              }}
+            >
+              {POTIONS.map((p) => {
+                const selected = potionId === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setPotionId(p.id)}
+                    style={{
+                      textAlign: "left",
+                      padding: "8px 10px",
+                      borderRadius: 10,
+                      border: selected
+                        ? `1.5px solid ${p.color}`
+                        : "1px solid rgba(148, 163, 184, 0.25)",
+                      background: selected
+                        ? `${p.color}26`
+                        : "rgba(2, 6, 23, 0.72)",
+                      color: "#f8fafc",
+                      cursor: "pointer",
+                      transition: "all 0.12s ease",
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        fontWeight: 800,
+                        fontSize: "0.84rem",
+                      }}
+                    >
+                      <span style={{ color: selected ? p.color : "#f8fafc" }}>
+                        {p.name}
+                      </span>
+                      {selected && (
+                        <span
+                          style={{
+                            width: 8,
+                            height: 8,
+                            borderRadius: "50%",
+                            background: p.color,
+                            boxShadow: `0 0 8px ${p.color}`,
+                          }}
+                        />
+                      )}
+                    </div>
+                    <div
+                      style={{
+                        marginTop: 2,
+                        fontSize: "0.7rem",
+                        color: "#94a3b8",
+                      }}
+                    >
+                      {p.summary}
                     </div>
                   </button>
                 );

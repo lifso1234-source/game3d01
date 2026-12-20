@@ -1,5 +1,6 @@
 import {
   memo,
+  useEffect,
   useMemo,
   useRef,
   type MutableRefObject,
@@ -17,9 +18,11 @@ import { WeaponModel } from './WeaponModel';
 
 export interface RemotePlayerData {
   id: string;
+  username: string;
   position: [number, number, number];
   rotationY: number;
   color: string;
+  hp: number;
   weaponId: number;
 }
 
@@ -27,12 +30,83 @@ export interface RemoteMotionTarget {
   position: [number, number, number];
   velocity: [number, number, number];
   rotationY: number;
+  hp?: number;
   respawnAt?: number;
 }
 
 interface RemotePlayerProps {
   data: RemotePlayerData;
   targetsRef?: MutableRefObject<Record<string, RemoteMotionTarget>>;
+}
+
+const MAX_HP = 100;
+const PLATE_W = 256;
+const PLATE_H = 72;
+
+function getHealthColor(hp: number): string {
+  if (hp > 60) return '#22c55e';
+  if (hp > 30) return '#eab308';
+  return '#ef4444';
+}
+
+function drawNameplate(
+  ctx: CanvasRenderingContext2D,
+  username: string,
+  hp: number
+): void {
+  const clampedHp = Math.max(0, Math.min(MAX_HP, Math.round(hp)));
+  const ratio = clampedHp / MAX_HP;
+  const barColor = getHealthColor(clampedHp);
+
+  ctx.clearRect(0, 0, PLATE_W, PLATE_H);
+
+  // Username text with dark outline for readability against any background.
+  const label = username.trim() || 'Player';
+  ctx.font = 'bold 24px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
+  ctx.strokeText(label, PLATE_W / 2, 20);
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillText(label, PLATE_W / 2, 20);
+
+  // Health bar track.
+  const barX = 18;
+  const barY = 39;
+  const barW = PLATE_W - 36;
+  const barH = 22;
+  const radius = 6;
+
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+  ctx.beginPath();
+  ctx.roundRect(barX, barY, barW, barH, radius);
+  ctx.fill();
+
+  // Filled health bar.
+  if (ratio > 0) {
+    ctx.fillStyle = barColor;
+    const fillW = Math.max(8, (barW - 4) * ratio);
+    ctx.beginPath();
+    ctx.roundRect(barX + 2, barY + 2, fillW, barH - 4, 4);
+    ctx.fill();
+  }
+
+  // Border.
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(248, 250, 252, 0.45)';
+  ctx.beginPath();
+  ctx.roundRect(barX, barY, barW, barH, radius);
+  ctx.stroke();
+
+  // HP number centered inside the bar.
+  const hpText = `${clampedHp}`;
+  ctx.font = 'bold 14px system-ui, -apple-system, sans-serif';
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.9)';
+  ctx.strokeText(hpText, PLATE_W / 2, barY + barH / 2 + 1);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(hpText, PLATE_W / 2, barY + barH / 2 + 1);
 }
 
 function RemotePlayerComponent({
@@ -45,11 +119,39 @@ function RemotePlayerComponent({
   const currentPosRef = useRef(new THREE.Vector3(...data.position));
   const currentYawRef = useRef(data.rotationY);
   const initializedRef = useRef(false);
+  const lastHpRef = useRef<number>(-1);
+  const lastNameRef = useRef<string>('');
 
   const weaponDesign = useMemo(() => {
     const found = DEFAULT_WEAPONS.find((w) => w.id === data.weaponId);
     return found ? found.design : 'compact-cyan';
   }, [data.weaponId]);
+
+  const plate = useMemo(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = PLATE_W;
+    canvas.height = PLATE_H;
+    const ctx = canvas.getContext('2d')!;
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.minFilter = THREE.LinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    texture.generateMipmaps = false;
+    return { canvas, ctx, texture };
+  }, []);
+
+  useEffect(() => {
+    drawNameplate(plate.ctx, data.username, data.hp);
+    plate.texture.needsUpdate = true;
+    lastHpRef.current = data.hp;
+    lastNameRef.current = data.username;
+  }, [plate, data.username, data.hp]);
+
+  useEffect(() => {
+    return () => {
+      plate.texture.dispose();
+    };
+  }, [plate]);
 
   useFrame((_state, delta) => {
     const body = bodyRef.current;
@@ -61,6 +163,15 @@ function RemotePlayerComponent({
     const targetPos = live ? live.position : data.position;
     const targetVel = live ? live.velocity : [0, 0, 0];
     const targetYaw = live ? live.rotationY : data.rotationY;
+
+    // Repaint the overhead canvas only when HP or username actually changes.
+    const liveHp = live?.hp ?? data.hp;
+    if (liveHp !== lastHpRef.current || data.username !== lastNameRef.current) {
+      drawNameplate(plate.ctx, data.username, liveHp);
+      plate.texture.needsUpdate = true;
+      lastHpRef.current = liveHp;
+      lastNameRef.current = data.username;
+    }
 
     if (!initializedRef.current) {
       currentPosRef.current.set(targetPos[0], targetPos[1], targetPos[2]);
@@ -111,6 +222,14 @@ function RemotePlayerComponent({
       colliders={false}
     >
       <CuboidCollider args={[0.45, 0.5, 0.45]} />
+      <sprite position={[0, 1.15, 0]} scale={[1.9, 0.54, 1]}>
+        <spriteMaterial
+          map={plate.texture}
+          transparent
+          depthWrite={false}
+          toneMapped={false}
+        />
+      </sprite>
       <group ref={meshGroupRef}>
         <mesh castShadow receiveShadow>
           <boxGeometry args={[0.9, 1, 0.9]} />

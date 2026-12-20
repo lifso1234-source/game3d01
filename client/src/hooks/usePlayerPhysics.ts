@@ -27,12 +27,16 @@ interface UsePlayerPhysicsParams {
     current: ((maxDist: number, halfDepth: number) => number | null) | null;
   };
   emptyShakeUntilRef?: MutableRefObject<number>;
+  aimSightUpdateRef?: MutableRefObject<(() => void) | null>;
   onFireWeapon: () => void;
 }
 
 const MOVE_SPEED = 9.5;
 const JUMP_FORCE = 9.6;
 const CAM_DIST = 8.5;
+const CAM_MIN_DIST = 0.65;
+const CAM_WALL_PADDING = 0.5;
+const CAM_GROUND_PADDING = 0.45;
 const NET_SYNC_INTERVAL_MS = 40;
 const EMPTY_SHAKE_MS = 170;
 const COYOTE_TIME_MS = 90;
@@ -52,6 +56,7 @@ export function usePlayerPhysics({
   playerTransformRef,
   spawnClampRef,
   emptyShakeUntilRef,
+  aimSightUpdateRef,
   onFireWeapon,
 }: UsePlayerPhysicsParams): void {
   const { camera } = useThree();
@@ -60,8 +65,12 @@ export function usePlayerPhysics({
   const forwardVec = useRef(new THREE.Vector3());
   const rightVec = useRef(new THREE.Vector3());
   const camTarget = useRef(new THREE.Vector3());
+  const camLookAt = useRef(new THREE.Vector3());
   const camOffset = useRef(new THREE.Vector3());
   const groundRayRef = useRef<InstanceType<typeof rapier.Ray> | null>(null);
+  const camRayRef = useRef<InstanceType<typeof rapier.Ray> | null>(null);
+  const camGroundRayRef = useRef<InstanceType<typeof rapier.Ray> | null>(null);
+  const currentCamDistRef = useRef(CAM_DIST);
   const spawnRayRef = useRef<InstanceType<typeof rapier.Ray> | null>(null);
   const ledgeProbeRayRef = useRef<InstanceType<typeof rapier.Ray> | null>(null);
   const lastGroundedAtRef = useRef(0);
@@ -343,24 +352,161 @@ export function usePlayerPhysics({
     pt.direction[1] = 0;
     pt.direction[2] = forwardVec.current.z;
 
-    const horizontalDist = CAM_DIST * Math.cos(pitchRef.current);
-    const verticalOffset = 2.2 + CAM_DIST * Math.sin(pitchRef.current);
+    const pitch = pitchRef.current;
+    const cosP = Math.cos(pitch);
+    const sinP = Math.sin(pitch);
+    const backX = Math.sin(yaw);
+    const backZ = Math.cos(yaw);
 
-    camOffset.current.set(
-      Math.sin(yaw) * horizontalDist,
-      verticalOffset,
-      Math.cos(yaw) * horizontalDist
-    );
+    // Smoothly keep a comfortable rear distance when looking up instead of
+    // collapsing under the player, and fade the vertical shoulder bias near vertical pitch.
+    const lookUpT = pitch < 0 ? Math.min(1, -pitch / 1.53) : 0;
+    const rawHoriz = CAM_DIST * cosP;
+    const desiredHoriz =
+      pitch < 0
+        ? THREE.MathUtils.lerp(rawHoriz, 2.4, lookUpT * lookUpT)
+        : rawHoriz;
+    const desiredYOffset = CAM_DIST * sinP + 1.6 * cosP;
 
     camTarget.current.set(pos.x, pos.y + 0.9, pos.z);
-    const camAlpha = 1 - Math.exp(-15 * dt);
-    const desiredX = camTarget.current.x + camOffset.current.x;
-    const desiredY = camTarget.current.y + camOffset.current.y;
-    const desiredZ = camTarget.current.z + camOffset.current.z;
-    camera.position.x += (desiredX - camera.position.x) * camAlpha;
-    camera.position.y += (desiredY - camera.position.y) * camAlpha;
-    camera.position.z += (desiredZ - camera.position.z) * camAlpha;
-    camera.lookAt(camTarget.current);
+    const camOrigin = camTarget.current;
+    const unclampedDesiredY = camOrigin.y + desiredYOffset;
+    const minFloorY = pos.y > -0.5 ? CAM_GROUND_PADDING : -Infinity;
+    const desiredY = Math.max(unclampedDesiredY, minFloorY);
+
+    camOffset.current.set(
+      backX * desiredHoriz,
+      desiredY - camOrigin.y,
+      backZ * desiredHoriz
+    );
+
+    const targetDist = camOffset.current.length();
+    const dirX = targetDist > 0.0001 ? camOffset.current.x / targetDist : backX;
+    const dirY = targetDist > 0.0001 ? camOffset.current.y / targetDist : 0;
+    const dirZ = targetDist > 0.0001 ? camOffset.current.z / targetDist : backZ;
+
+    if (!camRayRef.current) {
+      camRayRef.current = new rapier.Ray(
+        { x: 0, y: 0, z: 0 },
+        { x: 0, y: 0, z: 1 }
+      );
+    }
+
+    const camRay = camRayRef.current;
+    camRay.origin.x = camOrigin.x;
+    camRay.origin.y = camOrigin.y;
+    camRay.origin.z = camOrigin.z;
+    camRay.dir.x = dirX;
+    camRay.dir.y = dirY;
+    camRay.dir.z = dirZ;
+
+    const camHit = world.castRayAndGetNormal(
+      camRay,
+      targetDist,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      body
+    );
+
+    // Ignore upward-facing floor hits for horizontal pull-in so grazing the
+    // ground while starting to look up never causes a sudden zoom glitch.
+    const isWallHit = camHit !== null && camHit.normal.y <= 0.7;
+    const hitDist = isWallHit ? camHit.timeOfImpact : targetDist;
+
+    const maxSafeDist = isWallHit
+      ? Math.max(CAM_MIN_DIST, hitDist - 0.12)
+      : targetDist;
+    const allowedDist = isWallHit
+      ? Math.max(
+          CAM_MIN_DIST,
+          Math.min(targetDist, hitDist - CAM_WALL_PADDING)
+        )
+      : targetDist;
+
+    if (allowedDist < currentCamDistRef.current) {
+      // Ease rapidly inside the padding zone, but hard-clamp before the surface.
+      const inAlpha = 1 - Math.exp(-32 * dt);
+      currentCamDistRef.current +=
+        (allowedDist - currentCamDistRef.current) * inAlpha;
+      if (currentCamDistRef.current > maxSafeDist) {
+        currentCamDistRef.current = maxSafeDist;
+      }
+    } else {
+      // Smoothly pull back out when the obstruction clears.
+      const outAlpha = 1 - Math.exp(-10 * dt);
+      currentCamDistRef.current +=
+        (allowedDist - currentCamDistRef.current) * outAlpha;
+    }
+
+    const finalX = camOrigin.x + dirX * currentCamDistRef.current;
+    let finalY = Math.max(camOrigin.y + dirY * currentCamDistRef.current, minFloorY);
+    const finalZ = camOrigin.z + dirZ * currentCamDistRef.current;
+
+    // When below target height, also clamp above any floor/platform beneath the camera.
+    let floorStopY = minFloorY;
+    if (finalY < camOrigin.y) {
+      if (!camGroundRayRef.current) {
+        camGroundRayRef.current = new rapier.Ray(
+          { x: 0, y: 0, z: 0 },
+          { x: 0, y: -1, z: 0 }
+        );
+      }
+
+      const camGroundRay = camGroundRayRef.current;
+      camGroundRay.origin.x = finalX;
+      camGroundRay.origin.y = camOrigin.y;
+      camGroundRay.origin.z = finalZ;
+
+      const checkDist = camOrigin.y - finalY + CAM_GROUND_PADDING;
+      const camFloorHit = world.castRay(
+        camGroundRay,
+        checkDist,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        body
+      );
+
+      if (camFloorHit !== null) {
+        const hitFloorY = camGroundRay.origin.y - camFloorHit.timeOfImpact + CAM_GROUND_PADDING;
+        if (hitFloorY > floorStopY) {
+          floorStopY = hitFloorY;
+        }
+        if (finalY < floorStopY) {
+          finalY = floorStopY;
+        }
+      }
+    }
+
+    // Only tilt look-at upward by the excess pitch stopped by the ground so
+    // looking straight -> up has zero jump or whip while keeping the player visible.
+    camLookAt.current.copy(camOrigin);
+    if (pitch < 0 && Number.isFinite(floorStopY) && unclampedDesiredY < floorStopY) {
+      const groundExcess = floorStopY - unclampedDesiredY;
+      const camHorizDist = Math.max(
+        0.5,
+        Math.hypot(camOrigin.x - finalX, camOrigin.z - finalZ)
+      );
+      const baseAngle = Math.atan2(camOrigin.y - finalY, camHorizDist);
+      const playerTopAngle = Math.atan2(pos.y + 0.5 - finalY, camHorizDist);
+      const maxLookUpAngle = Math.max(baseAngle, playerTopAngle + 0.34);
+      const distFactor = THREE.MathUtils.clamp(
+        (currentCamDistRef.current - CAM_MIN_DIST) / 2.0,
+        0,
+        1
+      );
+      const extraAngle = groundExcess * 0.08 * distFactor;
+      const finalAngle = Math.min(maxLookUpAngle, baseAngle + extraAngle);
+      camLookAt.current.y = finalY + Math.tan(finalAngle) * camHorizDist;
+    }
+
+    camera.position.set(finalX, finalY, finalZ);
+    camera.lookAt(camLookAt.current);
+
+    aimSightUpdateRef?.current?.();
 
     const shakeLeft = emptyShakeUntilRef
       ? Math.max(0, emptyShakeUntilRef.current - now)

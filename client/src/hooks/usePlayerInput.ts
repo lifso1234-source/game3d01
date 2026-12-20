@@ -88,8 +88,8 @@ export function usePlayerInput({
 
       yawRef.current -= dx * 0.0055;
       pitchRef.current = Math.max(
-        -1.4,
-        Math.min(1.4, pitchRef.current + dy * 0.0045)
+        -1.53,
+        Math.min(1.53, pitchRef.current + dy * 0.0045)
       );
     };
 

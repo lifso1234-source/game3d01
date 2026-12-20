@@ -86,7 +86,7 @@ export function useWeaponFire({
 
     const muzzle = muzzleVec.current.set(
       pos.x + aimDir.x * 1.15,
-      pos.y + 0.25,
+      pos.y + 0.25 + aimDir.y * 1.15,
       pos.z + aimDir.z * 1.15
     );
 

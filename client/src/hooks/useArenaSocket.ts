@@ -229,9 +229,11 @@ export function useArenaSocket({
       self: { hp: number; kills: number; deaths: number };
       players: Array<{
         socketId: string;
+        username?: string;
         position: [number, number, number];
         rotationY: number;
         color: string;
+        hp?: number;
         weaponId?: number;
       }>;
       props: DbPropPayload[];
@@ -253,17 +255,21 @@ export function useArenaSocket({
       const targets: Record<string, RemoteMotionTarget> = {};
       for (const p of players) {
         if (p.socketId !== socket.id) {
+          const hp = p.hp ?? 100;
           map[p.socketId] = {
             id: p.socketId,
+            username: p.username ?? 'Player',
             position: p.position,
             rotationY: p.rotationY,
             color: p.color,
+            hp,
             weaponId: p.weaponId ?? 1,
           };
           targets[p.socketId] = {
             position: p.position,
             velocity: [0, 0, 0],
             rotationY: p.rotationY,
+            hp,
           };
         }
       }
@@ -274,24 +280,30 @@ export function useArenaSocket({
 
     const onPlayerJoined = (p: {
       socketId: string;
+      username?: string;
       position: [number, number, number];
       rotationY: number;
       color: string;
+      hp?: number;
       weaponId?: number;
     }) => {
       if (p.socketId === socket.id) return;
+      const hp = p.hp ?? 100;
       remoteTargetsRef.current[p.socketId] = {
         position: p.position,
         velocity: [0, 0, 0],
         rotationY: p.rotationY,
+        hp,
       };
       setRemotePlayers((prev) => ({
         ...prev,
         [p.socketId]: {
           id: p.socketId,
+          username: p.username ?? 'Player',
           position: p.position,
           rotationY: p.rotationY,
           color: p.color,
+          hp,
           weaponId: p.weaponId ?? 1,
         },
       }));
@@ -380,7 +392,13 @@ export function useArenaSocket({
       socketId: string;
       hp: number;
     }) => {
-      if (socketId !== socket.id) return;
+      if (socketId !== socket.id) {
+        const target = remoteTargetsRef.current[socketId];
+        if (target) {
+          target.hp = hp;
+        }
+        return;
+      }
       if (performance.now() < localRespawnLockUntilRef.current) return;
       setStats((prev) => ({ ...prev, hp }));
     };
@@ -411,6 +429,7 @@ export function useArenaSocket({
           ...remoteTargetsRef.current[victimId],
           position: spawnPosition,
           velocity: [0, 0, 0],
+          hp: 100,
           respawnAt: performance.now(),
         };
       }

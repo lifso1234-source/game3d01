@@ -83,6 +83,7 @@ export function Player({
   const knockbackVel = useRef(new THREE.Vector3(0, 0, 0));
   const lastNetSync = useRef(0);
   const voidDeathSentAt = useRef(0);
+  const aimSightUpdateRef = useRef<(() => void) | null>(null);
 
   const { gl } = useThree();
 
@@ -116,8 +117,8 @@ export function Player({
 
     yawRef.current -= delta.dx * 0.0055;
     pitchRef.current = Math.max(
-      -1.4,
-      Math.min(1.4, pitchRef.current + delta.dy * 0.0045)
+      -1.53,
+      Math.min(1.53, pitchRef.current + delta.dy * 0.0045)
     );
     delta.dx = 0;
     delta.dy = 0;
@@ -155,6 +156,7 @@ export function Player({
     playerTransformRef,
     spawnClampRef,
     emptyShakeUntilRef,
+    aimSightUpdateRef,
     onFireWeapon: fireWeapon,
   });
 
@@ -226,6 +228,7 @@ export function Player({
         bodyRef={bodyRef}
         yawRef={yawRef}
         pitchRef={pitchRef}
+        updateRef={aimSightUpdateRef}
       />
       <RigidBody
         ref={bodyRef}

@@ -220,7 +220,12 @@ export function App(): ReactElement {
     activeWeapon,
     ammoByWeapon,
     cooldownState,
+    reloadState,
+    potionId,
+    potionState,
+    activePotionRef,
     handleSelectWeapon,
+    handleUsePotion,
     handleConsumeAmmo,
     handleReload,
     handleShoot,
@@ -324,6 +329,12 @@ export function App(): ReactElement {
     jump: () => {},
     shoot: () => {},
   });
+  const handleMobileJump = useCallback(() => {
+    mobileActionsRef.current.jump();
+  }, []);
+  const handleMobileShoot = useCallback(() => {
+    mobileActionsRef.current.shoot();
+  }, []);
 
   const registerSyncedBody = useCallback(
     (id: string, body: RapierRigidBody | null) => {
@@ -409,6 +420,9 @@ export function App(): ReactElement {
         kills={stats.kills}
         deaths={stats.deaths}
         deathFade={deathFade}
+        potionId={potionId}
+        potionState={potionState}
+        onUsePotion={handleUsePotion}
         onLogout={handleLogout}
       />
 
@@ -424,9 +438,13 @@ export function App(): ReactElement {
 
       <MobileControls
         inputRef={mobileInputRef}
-        onJump={() => mobileActionsRef.current.jump()}
-        onShoot={() => mobileActionsRef.current.shoot()}
+        onJump={handleMobileJump}
+        onShoot={handleMobileShoot}
         onReload={handleReload}
+        reloadState={reloadState}
+        onUsePotion={handleUsePotion}
+        potionId={potionId}
+        potionState={potionState}
         onLookDelta={handleLookDelta}
       />
 
@@ -471,6 +489,8 @@ export function App(): ReactElement {
           <Player
             activeWeapon={activeWeapon}
             equippedWeaponIds={loadoutIds}
+            activePotionRef={activePotionRef}
+            onUsePotion={handleUsePotion}
             onConsumeAmmo={handleConsumeAmmo}
             onReload={handleReload}
             onSelectWeapon={handleSelectWeapon}

@@ -3,6 +3,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { useRapier, type RapierRigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import type { MobileInputState } from '../ui/MobileControls';
+import type { PotionId } from '../types/potion';
 import { socket } from '../network/socket';
 
 interface UsePlayerPhysicsParams {
@@ -28,6 +29,7 @@ interface UsePlayerPhysicsParams {
   };
   emptyShakeUntilRef?: MutableRefObject<number>;
   aimSightUpdateRef?: MutableRefObject<(() => void) | null>;
+  activePotionRef?: MutableRefObject<{ id: PotionId; activeUntil: number }>;
   onFireWeapon: () => void;
 }
 
@@ -57,6 +59,7 @@ export function usePlayerPhysics({
   spawnClampRef,
   emptyShakeUntilRef,
   aimSightUpdateRef,
+  activePotionRef,
   onFireWeapon,
 }: UsePlayerPhysicsParams): void {
   const { camera } = useThree();
@@ -195,8 +198,21 @@ export function usePlayerPhysics({
         groundedNow || now - lastGroundedAtRef.current <= COYOTE_TIME_MS;
     }
 
+    const activePotion = activePotionRef?.current;
+    const isPotionActive = Boolean(
+      activePotion && now < activePotion.activeUntil
+    );
+    const jumpForce =
+      isPotionActive && activePotion?.id === 'jump'
+        ? JUMP_FORCE * 1.45
+        : JUMP_FORCE;
+    const moveSpeed =
+      isPotionActive && activePotion?.id === 'speed'
+        ? MOVE_SPEED * 1.4
+        : MOVE_SPEED;
+
     if (jumpQueued.current && isGrounded.current) {
-      nextY = JUMP_FORCE;
+      nextY = jumpForce;
       isGrounded.current = false;
       jumpQueued.current = false;
       lastGroundedAtRef.current = 0;
@@ -319,8 +335,8 @@ export function usePlayerPhysics({
       knockbackVel.current.y = 0;
     }
 
-    const finalVx = moveX * MOVE_SPEED + knockbackVel.current.x;
-    const finalVz = moveZ * MOVE_SPEED + knockbackVel.current.z;
+    const finalVx = moveX * moveSpeed + knockbackVel.current.x;
+    const finalVz = moveZ * moveSpeed + knockbackVel.current.z;
 
     body.setLinvel({ x: finalVx, y: nextY, z: finalVz }, true);
 

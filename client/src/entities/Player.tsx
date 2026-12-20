@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useRef,
@@ -13,6 +14,7 @@ import {
 } from '@react-three/rapier';
 import * as THREE from 'three';
 import type { WeaponConfig } from '../types/weapon';
+import type { PotionId } from '../types/potion';
 import type { MobileInputState } from '../ui/MobileControls';
 import { socket } from '../network/socket';
 import { WeaponModel } from './WeaponModel';
@@ -56,9 +58,11 @@ interface PlayerProps {
     ((maxDist: number, halfDepth: number) => number | null) | null
   >;
   equippedWeaponIds?: number[];
+  activePotionRef?: MutableRefObject<{ id: PotionId; activeUntil: number }>;
+  onUsePotion?: () => void;
 }
 
-export function Player({
+function PlayerComponent({
   activeWeapon,
   onConsumeAmmo,
   onReload,
@@ -73,9 +77,13 @@ export function Player({
   playerTransformRef,
   spawnClampRef,
   equippedWeaponIds,
+  activePotionRef,
+  onUsePotion,
 }: PlayerProps): ReactElement {
   const bodyRef = useRef<RapierRigidBody | null>(null);
   const meshGroupRef = useRef<THREE.Group | null>(null);
+  const bodyMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
+  const visorMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
 
   const isGrounded = useRef(true);
   const jumpQueued = useRef(false);
@@ -109,9 +117,26 @@ export function Player({
     onFireWeapon: () => fireWeaponRef.current(),
     onReload,
     onSelectWeapon,
+    onUsePotion,
   });
 
   useFrame(() => {
+    const activePotion = activePotionRef?.current;
+    const isInvisible =
+      activePotion?.id === 'invisibility' &&
+      performance.now() < activePotion.activeUntil;
+    const targetOpacity = isInvisible ? 0.25 : 1;
+    if (bodyMatRef.current && bodyMatRef.current.opacity !== targetOpacity) {
+      bodyMatRef.current.transparent = isInvisible;
+      bodyMatRef.current.opacity = targetOpacity;
+      bodyMatRef.current.needsUpdate = true;
+    }
+    if (visorMatRef.current && visorMatRef.current.opacity !== targetOpacity) {
+      visorMatRef.current.transparent = isInvisible;
+      visorMatRef.current.opacity = targetOpacity;
+      visorMatRef.current.needsUpdate = true;
+    }
+
     const delta = mobileLookDeltaRef?.current;
     if (!delta || (delta.dx === 0 && delta.dy === 0)) return;
 
@@ -157,6 +182,7 @@ export function Player({
     spawnClampRef,
     emptyShakeUntilRef,
     aimSightUpdateRef,
+    activePotionRef,
     onFireWeapon: fireWeapon,
   });
 
@@ -245,11 +271,16 @@ export function Player({
         <group ref={meshGroupRef}>
           <mesh castShadow receiveShadow>
             <boxGeometry args={[0.9, 1, 0.9]} />
-            <meshStandardMaterial color="#38bdf8" roughness={0.35} />
+            <meshStandardMaterial
+              ref={bodyMatRef}
+              color="#38bdf8"
+              roughness={0.35}
+            />
           </mesh>
           <mesh position={[0, 0.2, -0.46]}>
             <boxGeometry args={[0.55, 0.2, 0.06]} />
             <meshStandardMaterial
+              ref={visorMatRef}
               color="#f8fafc"
               emissive="#38bdf8"
               emissiveIntensity={0.6}
@@ -261,3 +292,5 @@ export function Player({
     </>
   );
 }
+
+export const Player = memo(PlayerComponent);

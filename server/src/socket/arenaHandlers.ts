@@ -8,10 +8,12 @@ import {
   MAX_MESHES_PER_PLAYER,
   MESH_TTL_MS,
   PLAYER_COLORS,
+  POTION_CONFIGS,
   SPAWN_POINTS,
   VALID_SHAPES,
   isFiniteVec3,
   parseValidLoadout,
+  parseValidPotionId,
   type LivePlayer,
   type SyncedTransform,
 } from "../config/arenaConfig";
@@ -120,12 +122,27 @@ export function registerArenaHandlers(
     },
   );
 
+  const breakInvisibilityIfActive = (player: LivePlayer): void => {
+    if (
+      player.potionId === "invisibility" &&
+      player.potionActiveUntil &&
+      Date.now() < player.potionActiveUntil
+    ) {
+      player.potionActiveUntil = 0;
+      io.emit("player:potionEnded", {
+        socketId: player.socketId,
+        potionId: "invisibility",
+      });
+    }
+  };
+
   const respawnPlayer = (victim: LivePlayer, killer?: LivePlayer): void => {
     if (killer) {
       killer.dbRecord.kills += 1;
     }
     victim.dbRecord.deaths += 1;
     victim.hp = 100;
+    victim.potionActiveUntil = 0;
 
     const spawnPosition =
       SPAWN_POINTS[Math.floor(Math.random() * SPAWN_POINTS.length)];
@@ -147,7 +164,9 @@ export function registerArenaHandlers(
     );
   };
 
-  socket.on("player:join", async (payload?: { loadoutIds?: unknown }) => {
+  socket.on(
+    "player:join",
+    async (payload?: { loadoutIds?: unknown; potionId?: unknown }) => {
     try {
       const username: string = socket.data.username;
 
@@ -168,6 +187,7 @@ export function registerArenaHandlers(
         pendingLoadouts.get(socket.id) ?? [1, 2, 3];
       pendingLoadouts.delete(socket.id);
       const loadoutIds = parseValidLoadout(rawLoadout, weaponMap);
+      const potionId = parseValidPotionId(payload?.potionId);
 
       const livePlayer: LivePlayer = {
         socketId: socket.id,
@@ -177,6 +197,7 @@ export function registerArenaHandlers(
         hp: 100,
         weaponId: loadoutIds[0],
         loadoutIds,
+        potionId,
       };
 
       livePlayers.set(socket.id, livePlayer);
@@ -186,6 +207,7 @@ export function registerArenaHandlers(
         weaponRepo.find({ order: { id: "ASC" } }),
       ]);
 
+      const now = Date.now();
       socket.emit("world:init", {
         self: {
           socketId: socket.id,
@@ -194,6 +216,7 @@ export function registerArenaHandlers(
           hp: livePlayer.hp,
           kills: dbRecord.kills,
           deaths: dbRecord.deaths,
+          potionId: livePlayer.potionId,
         },
         players: Array.from(livePlayers.values()).map((p) => ({
           socketId: p.socketId,
@@ -203,6 +226,10 @@ export function registerArenaHandlers(
           rotationY: p.rotationY,
           hp: p.hp,
           weaponId: p.weaponId,
+          potionId: p.potionId,
+          potionRemainingMs: p.potionActiveUntil
+            ? Math.max(0, p.potionActiveUntil - now)
+            : 0,
         })),
         props: savedProps,
         weapons: allWeapons,
@@ -216,6 +243,8 @@ export function registerArenaHandlers(
         rotationY: livePlayer.rotationY,
         hp: livePlayer.hp,
         weaponId: livePlayer.weaponId,
+        potionId: livePlayer.potionId,
+        potionRemainingMs: 0,
       });
     } catch (err) {
       console.error("player:join error:", err);
@@ -291,6 +320,44 @@ export function registerArenaHandlers(
     });
   });
 
+  socket.on("player:potion", (rawPotionId: unknown) => {
+    const player = livePlayers.get(socket.id);
+    if (!player) return;
+    const now = Date.now();
+    // Only allow swapping potion while not active and not on cooldown.
+    if (
+      (player.potionActiveUntil && now < player.potionActiveUntil) ||
+      (player.potionCooldownUntil && now < player.potionCooldownUntil)
+    ) {
+      return;
+    }
+    player.potionId = parseValidPotionId(rawPotionId);
+  });
+
+  socket.on("player:usePotion", () => {
+    const player = livePlayers.get(socket.id);
+    if (!player) return;
+
+    const now = Date.now();
+    if (player.potionCooldownUntil && now < player.potionCooldownUntil) {
+      socket.emit("player:potionDenied", {
+        remainingCooldownMs: player.potionCooldownUntil - now,
+      });
+      return;
+    }
+
+    const cfg = POTION_CONFIGS[player.potionId];
+    player.potionActiveUntil = now + cfg.durationMs;
+    player.potionCooldownUntil = now + cfg.cooldownMs;
+
+    io.emit("player:potionActivated", {
+      socketId: socket.id,
+      potionId: player.potionId,
+      durationMs: cfg.durationMs,
+      cooldownMs: cfg.cooldownMs,
+    });
+  });
+
   socket.on("player:shoot", (payload: unknown) => {
     if (!payload || typeof payload !== "object") return;
     const { weaponId, projectiles } = payload as {
@@ -324,6 +391,8 @@ export function registerArenaHandlers(
 
     if (validProjectiles.length === 0) return;
 
+    breakInvisibilityIfActive(player);
+
     socket.broadcast.emit("player:shot", {
       ownerId: socket.id,
       weaponId,
@@ -338,6 +407,8 @@ export function registerArenaHandlers(
 
     const player = livePlayers.get(socket.id);
     if (!player || !player.loadoutIds.includes(6)) return;
+
+    breakInvisibilityIfActive(player);
 
     socket.broadcast.emit("player:laser", { start, end });
   });
@@ -364,7 +435,15 @@ export function registerArenaHandlers(
     }
 
     const weapon = weaponMap.get(weaponId);
-    const damage = weapon ? weapon.damage : 20;
+    const baseDamage = weapon ? weapon.damage : 20;
+    const hasDamageBoost =
+      attacker.potionId === "damage" &&
+      Boolean(attacker.potionActiveUntil && Date.now() < attacker.potionActiveUntil);
+    const damage = hasDamageBoost
+      ? Math.round(baseDamage * (POTION_CONFIGS.damage.multiplier ?? 1.35))
+      : baseDamage;
+
+    breakInvisibilityIfActive(victim);
 
     const knockbackByWeapon: Record<number, number> = {
       1: 9,

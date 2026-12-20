@@ -160,7 +160,7 @@
 
 
 
-import { useEffect, useRef, type ReactElement } from 'react';
+import { memo, useEffect, useRef, type ReactElement } from 'react';
 import { useFrame } from '@react-three/fiber';
 import {
   BallCollider,
@@ -169,6 +169,7 @@ import {
   type RapierRigidBody,
 } from '@react-three/rapier';
 import { ActiveCollisionTypes } from '@dimforge/rapier3d-compat';
+import { MeshBasicMaterial, SphereGeometry } from 'three';
 import { socket } from '../network/socket';
 
 export interface BulletProps {
@@ -210,7 +211,21 @@ const WEAPON_MAX_RANGE: Record<number, number> = {
   6: 55,
 };
 
-export function Bullet({
+const BULLET_RESOURCES: Record<
+  number,
+  { radius: number; geometry: SphereGeometry; material: MeshBasicMaterial }
+> = Object.fromEntries(
+  Object.entries(BULLET_STYLES).map(([id, s]) => [
+    Number(id),
+    {
+      radius: s.radius,
+      geometry: new SphereGeometry(s.radius, 8, 8),
+      material: new MeshBasicMaterial({ color: s.color, toneMapped: false }),
+    },
+  ])
+);
+
+function BulletComponent({
   id,
   ownerId,
   weaponId,
@@ -226,12 +241,11 @@ export function Bullet({
     position[2],
   ]);
 
-  const style = BULLET_STYLES[weaponId] ?? BULLET_STYLES[1];
+  const res = BULLET_RESOURCES[weaponId] ?? BULLET_RESOURCES[1];
   const maxRange = WEAPON_MAX_RANGE[weaponId] ?? 38;
   const maxRangeSq = maxRange * maxRange;
 
   useEffect(() => {
-    spawnPosRef.current = [position[0], position[1], position[2]];
     if (bodyRef.current) {
       bodyRef.current.setLinvel(
         { x: velocity[0], y: velocity[1], z: velocity[2] },
@@ -247,7 +261,9 @@ export function Bullet({
     }, 2200);
 
     return () => clearTimeout(timer);
-  }, [id, position, velocity, onExpire]);
+    // Run once when the bullet spawns.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, onExpire]);
 
   useFrame(() => {
     if (consumedRef.current) return;
@@ -328,19 +344,14 @@ export function Bullet({
       colliders={false}
     >
       <BallCollider
-        args={[style.radius + 0.08]}
+        args={[res.radius + 0.08]}
         sensor
         activeCollisionTypes={ActiveCollisionTypes.ALL}
         onIntersectionEnter={handleIntersection}
       />
-      <mesh>
-        <sphereGeometry args={[style.radius, 10, 10]} />
-        <meshStandardMaterial
-          color={style.color}
-          emissive={style.emissive}
-          emissiveIntensity={1.6}
-        />
-      </mesh>
+      <mesh geometry={res.geometry} material={res.material} />
     </RigidBody>
   );
 }
+
+export const Bullet = memo(BulletComponent);

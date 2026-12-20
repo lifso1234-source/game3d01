@@ -14,6 +14,7 @@ import {
 } from '@react-three/rapier';
 import * as THREE from 'three';
 import { DEFAULT_WEAPONS } from '../types/weapon';
+import type { PotionId } from '../types/potion';
 import { WeaponModel } from './WeaponModel';
 
 export interface RemotePlayerData {
@@ -31,6 +32,8 @@ export interface RemoteMotionTarget {
   velocity: [number, number, number];
   rotationY: number;
   hp?: number;
+  potionId?: PotionId;
+  potionActiveUntil?: number;
   respawnAt?: number;
 }
 
@@ -115,6 +118,7 @@ function RemotePlayerComponent({
 }: RemotePlayerProps): ReactElement {
   const bodyRef = useRef<RapierRigidBody | null>(null);
   const meshGroupRef = useRef<THREE.Group | null>(null);
+  const nameplateRef = useRef<THREE.Sprite | null>(null);
 
   const currentPosRef = useRef(new THREE.Vector3(...data.position));
   const currentYawRef = useRef(data.rotationY);
@@ -163,6 +167,17 @@ function RemotePlayerComponent({
     const targetPos = live ? live.position : data.position;
     const targetVel = live ? live.velocity : [0, 0, 0];
     const targetYaw = live ? live.rotationY : data.rotationY;
+
+    // Hide player model and overhead nameplate while invisibility potion is active.
+    const isInvisible =
+      live?.potionId === 'invisibility' &&
+      Boolean(live.potionActiveUntil && performance.now() < live.potionActiveUntil);
+    if (meshGroupRef.current) {
+      meshGroupRef.current.visible = !isInvisible;
+    }
+    if (nameplateRef.current) {
+      nameplateRef.current.visible = !isInvisible;
+    }
 
     // Repaint the overhead canvas only when HP or username actually changes.
     const liveHp = live?.hp ?? data.hp;
@@ -222,7 +237,7 @@ function RemotePlayerComponent({
       colliders={false}
     >
       <CuboidCollider args={[0.45, 0.5, 0.45]} />
-      <sprite position={[0, 1.15, 0]} scale={[1.9, 0.54, 1]}>
+      <sprite ref={nameplateRef} position={[0, 1.15, 0]} scale={[1.9, 0.54, 1]}>
         <spriteMaterial
           map={plate.texture}
           transparent

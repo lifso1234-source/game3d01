@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -961,7 +962,7 @@ function MovableCrate({
  *  - #2 Waterfall curtain plane in the NW corner
  *  - Network-synced movable crates
  */
-export function MazeArena({ registerSyncedBody }: MazeArenaProps) {
+function MazeArenaInner({ registerSyncedBody }: MazeArenaProps) {
   // Shared unit shapes scaled up/down per block via matrix transforms
   const geo = useMemo(
     () => ({
@@ -1055,3 +1056,5 @@ export function MazeArena({ registerSyncedBody }: MazeArenaProps) {
     </group>
   );
 }
+
+export const MazeArena = memo(MazeArenaInner);

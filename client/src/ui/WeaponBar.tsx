@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactElement } from 'react';
+import { memo, useEffect, useState, type ReactElement } from 'react';
 import type { WeaponConfig } from '../types/weapon';
 
 interface WeaponBarProps {
@@ -16,7 +16,7 @@ interface WeaponBarProps {
   onSelect: (weaponId: number) => void;
 }
 
-export function WeaponBar({
+function WeaponBarComponent({
   weapons,
   activeWeaponId,
   ammoByWeapon,
@@ -47,6 +47,8 @@ export function WeaponBar({
   }, [cooldownState.until, emptyShakeUntil]);
 
   const isShaking = emptyShakeUntil > now;
+  const isReloadingLocked =
+    Boolean(cooldownState.isReload) && cooldownState.until > now;
 
   return (
     <div
@@ -86,6 +88,7 @@ export function WeaponBar({
               e.stopPropagation();
               onSelect(w.id);
             }}
+            disabled={isReloadingLocked && !active}
             style={{
               minWidth: isMobile ? 42 : 64,
               minHeight: isMobile ? 38 : 48,
@@ -98,7 +101,8 @@ export function WeaponBar({
                 ? 'rgba(14, 116, 144, 0.78)'
                 : 'rgba(30, 41, 59, 0.75)',
               color: '#f8fafc',
-              cursor: 'pointer',
+              opacity: isReloadingLocked && !active ? 0.5 : 1,
+              cursor: isReloadingLocked && !active ? 'not-allowed' : 'pointer',
               touchAction: 'manipulation',
               WebkitUserSelect: 'none',
               userSelect: 'none',
@@ -141,3 +145,5 @@ export function WeaponBar({
     </div>
   );
 }
+
+export const WeaponBar = memo(WeaponBarComponent);

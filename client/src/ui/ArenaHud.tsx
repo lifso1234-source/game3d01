@@ -1,4 +1,5 @@
-import { memo, type ReactElement } from 'react';
+import { memo, useEffect, useState, type ReactElement } from 'react';
+import { getPotionConfig, type PotionId } from '../types/potion';
 
 interface ArenaHudProps {
   username: string;
@@ -6,6 +7,9 @@ interface ArenaHudProps {
   kills: number;
   deaths: number;
   deathFade: boolean;
+  potionId: PotionId;
+  potionState: { activeUntil: number; cooldownUntil: number };
+  onUsePotion: () => void;
   onLogout: () => void;
 }
 
@@ -15,8 +19,38 @@ function ArenaHudComponent({
   kills,
   deaths,
   deathFade,
+  potionId,
+  potionState,
+  onUsePotion,
   onLogout,
 }: ArenaHudProps): ReactElement {
+  const [now, setNow] = useState(() => performance.now());
+
+  useEffect(() => {
+    const endAt = Math.max(potionState.activeUntil, potionState.cooldownUntil);
+    if (performance.now() >= endAt) return;
+    setNow(performance.now());
+    const id = window.setInterval(() => {
+      const t = performance.now();
+      setNow(t);
+      if (t >= endAt) {
+        window.clearInterval(id);
+      }
+    }, 200);
+    return () => window.clearInterval(id);
+  }, [potionState.activeUntil, potionState.cooldownUntil]);
+
+  const potion = getPotionConfig(potionId);
+  const activeLeftMs = Math.max(0, potionState.activeUntil - now);
+  const cooldownLeftMs = Math.max(0, potionState.cooldownUntil - now);
+  const isActive = activeLeftMs > 0;
+  const isOnCooldown = !isActive && cooldownLeftMs > 0;
+  const statusText = isActive
+    ? `${potion.shortLabel} ${Math.ceil(activeLeftMs / 1000)}s`
+    : isOnCooldown
+      ? `${potion.shortLabel} ${Math.ceil(cooldownLeftMs / 1000)}s`
+      : `${potion.shortLabel} [Q]`;
+
   return (
     <>
       <div
@@ -51,6 +85,33 @@ function ArenaHudComponent({
         <span>
           Deaths: <strong>{deaths}</strong>
         </span>
+        <button
+          type="button"
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            if (!isOnCooldown) onUsePotion();
+          }}
+          disabled={isOnCooldown}
+          title={`${potion.name} (${potion.summary})`}
+          style={{
+            background: isActive
+              ? `${potion.color}40`
+              : isOnCooldown
+                ? 'rgba(51, 65, 85, 0.55)'
+                : `${potion.color}28`,
+            border: `1px solid ${isOnCooldown ? '#475569' : potion.color}`,
+            color: isOnCooldown ? '#94a3b8' : '#f8fafc',
+            borderRadius: 999,
+            padding: '2px 8px',
+            fontSize: '0.7rem',
+            fontWeight: 800,
+            cursor: isOnCooldown ? 'not-allowed' : 'pointer',
+            touchAction: 'manipulation',
+            boxShadow: isActive ? `0 0 10px ${potion.color}88` : 'none',
+          }}
+        >
+          {statusText}
+        </button>
         <button
           type="button"
           onPointerDown={(e) => {

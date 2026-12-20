@@ -6,6 +6,7 @@ import {
   useState,
 } from 'react';
 import { DEFAULT_WEAPONS, type WeaponConfig } from '../types/weapon';
+import { isValidPotionId, type PotionId } from '../types/potion';
 import type {
   RemoteMotionTarget,
   RemotePlayerData,
@@ -83,6 +84,8 @@ function calcShapeMass(
   return Number((volume * density).toFixed(2));
 }
 
+const RELOAD_DURATION_MS = 2500;
+
 const INITIAL_AMMO: Record<number, number> = DEFAULT_WEAPONS.reduce(
   (acc, w) => {
     acc[w.id] = w.ammo;
@@ -123,6 +126,26 @@ export function useArenaSocket({
     }
     return [1, 2, 3];
   });
+  const [potionId, setPotionId] = useState<PotionId>(() => {
+    try {
+      const saved = localStorage.getItem('pixele_potion');
+      if (isValidPotionId(saved)) return saved;
+    } catch {
+      // Ignore malformed localStorage potion
+    }
+    return 'speed';
+  });
+  const [potionState, setPotionState] = useState<{
+    activeUntil: number;
+    cooldownUntil: number;
+  }>({ activeUntil: 0, cooldownUntil: 0 });
+  const activePotionRef = useRef<{ id: PotionId; activeUntil: number }>({
+    id: potionId,
+    activeUntil: 0,
+  });
+  useEffect(() => {
+    activePotionRef.current.id = potionId;
+  }, [potionId]);
   const [activeWeaponId, setActiveWeaponId] = useState<number>(
     () => loadoutIds[0] ?? 1
   );
@@ -131,7 +154,32 @@ export function useArenaSocket({
   const [ammoByWeapon, setAmmoByWeapon] = useState<Record<number, number>>({
     ...INITIAL_AMMO,
   });
-  const [cooldownState, setCooldownState] = useState({ until: 0, duration: 0 });
+  const [cooldownState, setCooldownState] = useState<{
+    weaponId?: number;
+    until: number;
+    duration: number;
+    isReload?: boolean;
+  }>({ until: 0, duration: 0 });
+  const [reloadState, setReloadState] = useState<{
+    weaponId: number;
+    until: number;
+    duration: number;
+  }>({ weaponId: 0, until: 0, duration: RELOAD_DURATION_MS });
+  const isReloadingRef = useRef(false);
+  const reloadTimeoutRef = useRef<number | null>(null);
+
+  const cancelReload = useCallback(() => {
+    if (reloadTimeoutRef.current !== null) {
+      window.clearTimeout(reloadTimeoutRef.current);
+      reloadTimeoutRef.current = null;
+    }
+    isReloadingRef.current = false;
+    setReloadState((prev) =>
+      prev.until !== 0 ? { weaponId: 0, until: 0, duration: RELOAD_DURATION_MS } : prev
+    );
+  }, []);
+
+  useEffect(() => cancelReload, [cancelReload]);
 
   const equippedWeapons = useMemo(() => {
     const picked = loadoutIds
@@ -149,11 +197,19 @@ export function useArenaSocket({
   );
 
   const handleSelectWeapon = useCallback((weaponId: number) => {
+    if (isReloadingRef.current) return;
     setActiveWeaponId(weaponId);
     socket.emit('player:weapon', weaponId);
   }, []);
 
+  const handleUsePotion = useCallback(() => {
+    const now = performance.now();
+    if (now < potionState.cooldownUntil) return;
+    socket.emit('player:usePotion');
+  }, [potionState.cooldownUntil]);
+
   const handleConsumeAmmo = useCallback(() => {
+    if (isReloadingRef.current) return false;
     const current = ammoRef.current[activeWeapon.id] ?? 0;
     if (current <= 0) return false;
 
@@ -164,12 +220,43 @@ export function useArenaSocket({
   }, [activeWeapon.id]);
 
   const handleReload = useCallback(() => {
-    const nextMap = {
-      ...ammoRef.current,
-      [activeWeapon.id]: activeWeapon.ammo,
-    };
-    ammoRef.current = nextMap;
-    setAmmoByWeapon(nextMap);
+    if (isReloadingRef.current) return;
+    const targetWeaponId = activeWeapon.id;
+    const targetAmmo = activeWeapon.ammo;
+    if ((ammoRef.current[targetWeaponId] ?? targetAmmo) >= targetAmmo) return;
+
+    isReloadingRef.current = true;
+    const until = performance.now() + RELOAD_DURATION_MS;
+    setReloadState({
+      weaponId: targetWeaponId,
+      until,
+      duration: RELOAD_DURATION_MS,
+    });
+    setCooldownState({
+      weaponId: targetWeaponId,
+      until,
+      duration: RELOAD_DURATION_MS,
+      isReload: true,
+    });
+
+    if (reloadTimeoutRef.current !== null) {
+      window.clearTimeout(reloadTimeoutRef.current);
+    }
+    reloadTimeoutRef.current = window.setTimeout(() => {
+      reloadTimeoutRef.current = null;
+      isReloadingRef.current = false;
+      const nextMap = {
+        ...ammoRef.current,
+        [targetWeaponId]: targetAmmo,
+      };
+      ammoRef.current = nextMap;
+      setAmmoByWeapon(nextMap);
+      setReloadState({
+        weaponId: 0,
+        until: 0,
+        duration: RELOAD_DURATION_MS,
+      });
+    }, RELOAD_DURATION_MS);
   }, [activeWeapon.id, activeWeapon.ammo]);
 
   useEffect(() => {
@@ -177,9 +264,10 @@ export function useArenaSocket({
     if (!authUser || !token) return;
 
     const onConnect = () => {
-      socket.emit('player:join', { loadoutIds });
+      socket.emit('player:join', { loadoutIds, potionId });
       socket.emit('player:loadout', loadoutIds);
       socket.emit('player:weapon', loadoutIds[0]);
+      socket.emit('player:potion', potionId);
     };
 
     const onConnectError = (err: Error) => {
@@ -202,7 +290,7 @@ export function useArenaSocket({
       socket.off('connect', onConnect);
       socket.off('connect_error', onConnectError);
     };
-  }, [authUser, loadoutIds]);
+  }, [authUser, loadoutIds, potionId]);
 
   useEffect(() => {
     const mapDbProp = (pr: DbPropPayload): SpawnedProp => ({
@@ -235,6 +323,8 @@ export function useArenaSocket({
         color: string;
         hp?: number;
         weaponId?: number;
+        potionId?: PotionId;
+        potionRemainingMs?: number;
       }>;
       props: DbPropPayload[];
       weapons?: WeaponConfig[];
@@ -253,6 +343,7 @@ export function useArenaSocket({
 
       const map: Record<string, RemotePlayerData> = {};
       const targets: Record<string, RemoteMotionTarget> = {};
+      const nowPerf = performance.now();
       for (const p of players) {
         if (p.socketId !== socket.id) {
           const hp = p.hp ?? 100;
@@ -270,6 +361,11 @@ export function useArenaSocket({
             velocity: [0, 0, 0],
             rotationY: p.rotationY,
             hp,
+            potionId: p.potionId,
+            potionActiveUntil:
+              p.potionRemainingMs && p.potionRemainingMs > 0
+                ? nowPerf + p.potionRemainingMs
+                : 0,
           };
         }
       }
@@ -286,6 +382,8 @@ export function useArenaSocket({
       color: string;
       hp?: number;
       weaponId?: number;
+      potionId?: PotionId;
+      potionRemainingMs?: number;
     }) => {
       if (p.socketId === socket.id) return;
       const hp = p.hp ?? 100;
@@ -294,6 +392,11 @@ export function useArenaSocket({
         velocity: [0, 0, 0],
         rotationY: p.rotationY,
         hp,
+        potionId: p.potionId,
+        potionActiveUntil:
+          p.potionRemainingMs && p.potionRemainingMs > 0
+            ? performance.now() + p.potionRemainingMs
+            : 0,
       };
       setRemotePlayers((prev) => ({
         ...prev,
@@ -421,6 +524,9 @@ export function useArenaSocket({
       }
       if (victimId === socket.id) {
         localRespawnLockUntilRef.current = performance.now() + 600;
+        cancelReload();
+        activePotionRef.current.activeUntil = 0;
+        setPotionState((prev) => ({ ...prev, activeUntil: 0 }));
         setStats((prev) => ({ ...prev, hp: 100, deaths: victimDeaths }));
         setDeathFade(true);
         setTimeout(() => setDeathFade(false), 900);
@@ -430,9 +536,64 @@ export function useArenaSocket({
           position: spawnPosition,
           velocity: [0, 0, 0],
           hp: 100,
+          potionActiveUntil: 0,
           respawnAt: performance.now(),
         };
       }
+    };
+
+    const onPotionActivated = ({
+      socketId,
+      potionId: activatedId,
+      durationMs,
+      cooldownMs,
+    }: {
+      socketId: string;
+      potionId: PotionId;
+      durationMs: number;
+      cooldownMs: number;
+    }) => {
+      const nowPerf = performance.now();
+      if (socketId === socket.id) {
+        activePotionRef.current = {
+          id: activatedId,
+          activeUntil: nowPerf + durationMs,
+        };
+        setPotionId(activatedId);
+        setPotionState({
+          activeUntil: nowPerf + durationMs,
+          cooldownUntil: nowPerf + cooldownMs,
+        });
+        return;
+      }
+      const target = remoteTargetsRef.current[socketId];
+      if (target) {
+        target.potionId = activatedId;
+        target.potionActiveUntil = nowPerf + durationMs;
+      }
+    };
+
+    const onPotionEnded = ({ socketId }: { socketId: string }) => {
+      if (socketId === socket.id) {
+        activePotionRef.current.activeUntil = 0;
+        setPotionState((prev) => ({ ...prev, activeUntil: 0 }));
+        return;
+      }
+      const target = remoteTargetsRef.current[socketId];
+      if (target) {
+        target.potionActiveUntil = 0;
+      }
+    };
+
+    const onPotionDenied = ({
+      remainingCooldownMs,
+    }: {
+      remainingCooldownMs: number;
+    }) => {
+      setPotionState((prev) => ({
+        ...prev,
+        cooldownUntil: performance.now() + Math.max(0, remainingCooldownMs),
+      }));
     };
 
 const onPropAdded = (pr: DbPropPayload) => appendRemoteObject(mapDbProp(pr));
@@ -463,6 +624,9 @@ const onPropAdded = (pr: DbPropPayload) => appendRemoteObject(mapDbProp(pr));
     socket.on('world:objectsSynced', onObjectsSynced);
     socket.on('player:hp', onPlayerHp);
     socket.on('player:killed', onPlayerKilled);
+    socket.on('player:potionActivated', onPotionActivated);
+    socket.on('player:potionEnded', onPotionEnded);
+    socket.on('player:potionDenied', onPotionDenied);
     socket.on('prop:added', onPropAdded);
     socket.on('prop:removed', onPropRemoved);
     socket.on('prop:cleared', onPropCleared);
@@ -478,6 +642,9 @@ const onPropAdded = (pr: DbPropPayload) => appendRemoteObject(mapDbProp(pr));
       socket.off('world:objectsSynced', onObjectsSynced);
       socket.off('player:hp', onPlayerHp);
       socket.off('player:killed', onPlayerKilled);
+      socket.off('player:potionActivated', onPotionActivated);
+      socket.off('player:potionEnded', onPotionEnded);
+      socket.off('player:potionDenied', onPotionDenied);
       socket.off('prop:added', onPropAdded);
       socket.off('prop:removed', onPropRemoved);
       socket.off('prop:cleared', onPropCleared);
@@ -485,6 +652,7 @@ const onPropAdded = (pr: DbPropPayload) => appendRemoteObject(mapDbProp(pr));
     };
   }, [
     appendRemoteObject,
+    cancelReload,
     remoteUpdatesRef,
     removeObject,
     replaceAllObjects,
@@ -541,9 +709,12 @@ const onPropAdded = (pr: DbPropPayload) => appendRemoteObject(mapDbProp(pr));
   }, []);
 
   const handleAuthenticated = useCallback(
-    (_token: string, user: AuthUser, chosenIds: number[]) => {
+    (_token: string, user: AuthUser, chosenIds: number[], chosenPotion: PotionId) => {
       setLoadoutIds(chosenIds);
       setActiveWeaponId(chosenIds[0]);
+      setPotionId(chosenPotion);
+      activePotionRef.current = { id: chosenPotion, activeUntil: 0 };
+      setPotionState({ activeUntil: 0, cooldownUntil: 0 });
       setStats((prev) => ({
         ...prev,
         kills: user.kills,
@@ -555,13 +726,14 @@ const onPropAdded = (pr: DbPropPayload) => appendRemoteObject(mapDbProp(pr));
   );
 
   const handleLogout = useCallback(() => {
+    cancelReload();
     logoutPlayer();
     remoteTargetsRef.current = {};
     setRemotePlayers({});
     setBullets([]);
     setLaserBeams([]);
     setAuthUser(null);
-  }, []);
+  }, [cancelReload]);
 
   return {
     authUser,
@@ -577,7 +749,12 @@ const onPropAdded = (pr: DbPropPayload) => appendRemoteObject(mapDbProp(pr));
     activeWeapon,
     ammoByWeapon,
     cooldownState,
+    reloadState,
+    potionId,
+    potionState,
+    activePotionRef,
     handleSelectWeapon,
+    handleUsePotion,
     handleConsumeAmmo,
     handleReload,
     handleShoot,

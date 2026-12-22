@@ -11,6 +11,9 @@ export class PlayerRecord {
   @Column({ type: 'varchar', length: 16, default: '#38bdf8' })
   color!: string;
 
+  @Column({ type: 'varchar', length: 32, name: 'category_id', default: 'tank', nullable: true })
+  categoryId!: string | null;
+
   @Column({ type: 'int', default: 0 })
   kills!: number;
 

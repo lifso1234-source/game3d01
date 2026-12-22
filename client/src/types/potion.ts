@@ -1,4 +1,12 @@
-export type PotionId = 'jump' | 'damage' | 'speed' | 'invisibility';
+export type PotionId =
+  | 'shield'
+  | 'low_gravity'
+  | 'trap'
+  | 'heal'
+  | 'jump'
+  | 'damage'
+  | 'speed'
+  | 'invisibility';
 
 export interface PotionConfig {
   id: PotionId;
@@ -14,18 +22,54 @@ export const POTION_COOLDOWN_MS = 45_000;
 
 export const POTIONS: PotionConfig[] = [
   {
+    id: 'shield',
+    name: 'Shield Slam',
+    shortLabel: 'SHLD',
+    color: '#38bdf8',
+    durationMs: 7_000,
+    cooldownMs: POTION_COOLDOWN_MS,
+    summary: '-50% damage taken · 7s',
+  },
+  {
+    id: 'low_gravity',
+    name: 'Low Gravity',
+    shortLabel: 'GRAV',
+    color: '#818cf8',
+    durationMs: 8_000,
+    cooldownMs: POTION_COOLDOWN_MS,
+    summary: 'Float jump & airtime · 8s',
+  },
+  {
+    id: 'trap',
+    name: 'Trap Surge',
+    shortLabel: 'TRAP',
+    color: '#22c55e',
+    durationMs: 7_000,
+    cooldownMs: POTION_COOLDOWN_MS,
+    summary: '+25% dmg & lockdown · 7s',
+  },
+  {
+    id: 'heal',
+    name: 'Heal Pulse',
+    shortLabel: 'HEAL',
+    color: '#10b981',
+    durationMs: 3_000,
+    cooldownMs: POTION_COOLDOWN_MS,
+    summary: 'Restore +45 HP · instant',
+  },
+  {
     id: 'jump',
     name: 'Jump Boost',
     shortLabel: 'JUMP',
-    color: '#38bdf8',
+    color: '#0ea5e9',
     durationMs: 8_000,
     cooldownMs: POTION_COOLDOWN_MS,
     summary: '+45% jump · 8s',
   },
   {
     id: 'damage',
-    name: 'Damage',
-    shortLabel: 'DMG',
+    name: 'Berserk Rage',
+    shortLabel: 'RAGE',
     color: '#ef4444',
     durationMs: 7_000,
     cooldownMs: POTION_COOLDOWN_MS,
@@ -33,7 +77,7 @@ export const POTIONS: PotionConfig[] = [
   },
   {
     id: 'speed',
-    name: 'Speed',
+    name: 'Speed Rush',
     shortLabel: 'SPD',
     color: '#facc15',
     durationMs: 8_000,

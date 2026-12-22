@@ -1,10 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { enterWithUsername, type AuthUser } from "../network/socket";
-import { DEFAULT_WEAPONS, type WeaponConfig } from "../types/weapon";
-import { POTIONS, isValidPotionId, type PotionId } from "../types/potion";
+import { type WeaponConfig } from "../types/weapon";
+import { type PotionId } from "../types/potion";
+import { CATEGORIES, type CategoryConfig } from "../types/category";
 
 interface AuthScreenProps {
   weapons?: WeaponConfig[];
+  categories?: CategoryConfig;
   onAuthenticated: (
     token: string,
     user: AuthUser,
@@ -14,7 +16,6 @@ interface AuthScreenProps {
 }
 
 export function AuthScreen({
-  weapons = DEFAULT_WEAPONS,
   onAuthenticated,
 }: AuthScreenProps) {
   const [username, setUsername] = useState(() => {
@@ -26,38 +27,25 @@ export function AuthScreen({
     }
   });
 
-  const [loadoutIds, setLoadoutIds] = useState<number[]>(() => {
+  const [categoty, setCategory] = useState<CategoryConfig>(() => {
+    try {
+      localStorage.getItem("pixele_category");
+    } catch { }
+    return CATEGORIES[0];
+  })
+
+  const [loadoutIds] = useState<number[]>(() => {
     try {
       const saved = JSON.parse(
         localStorage.getItem("pixele_loadout") || "null",
       );
       if (Array.isArray(saved) && saved.length === 3) return saved;
-    } catch {}
+    } catch { }
     return [1, 2, 3];
-  });
-
-  const [potionId, setPotionId] = useState<PotionId>(() => {
-    try {
-      const saved = localStorage.getItem("pixele_potion");
-      if (isValidPotionId(saved)) return saved;
-    } catch {}
-    return "speed";
   });
 
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-
-  const toggleWeapon = (id: number) => {
-    setLoadoutIds((prev) => {
-      if (prev.includes(id)) {
-        return prev.filter((item) => item !== id);
-      }
-      if (prev.length >= 3) {
-        return [...prev.slice(1), id];
-      }
-      return [...prev, id];
-    });
-  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -78,9 +66,10 @@ export function AuthScreen({
 
     try {
       const { token, user } = await enterWithUsername(trimmed);
-      localStorage.setItem("pixele_loadout", JSON.stringify(loadoutIds));
-      localStorage.setItem("pixele_potion", potionId);
-      onAuthenticated(token, user, loadoutIds, potionId);
+      localStorage.setItem("pixele_loadout", JSON.stringify(categoty.weaponIds));
+      localStorage.setItem("pixele_potion", categoty.potionIds[0]);
+      localStorage.setItem("pixele_category", JSON.stringify(categoty));
+      onAuthenticated(token, user, categoty.weaponIds, categoty.potionIds[0]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong");
     } finally {
@@ -215,171 +204,74 @@ export function AuthScreen({
                 marginBottom: 8,
               }}
             >
-              <span>SELECT GEAR</span>
+
+              <span>SELECT CATEGORY</span>
               <span
                 style={{
                   color: loadoutIds.length === 3 ? "#22c55e" : "#facc15",
                 }}
+              />
+
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(2, 1fr)",
+                  gap: 8,
+                }}
               >
-                {loadoutIds.length} / 3 Equipped
-              </span>
-            </div>
-
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(2, 1fr)",
-                gap: 8,
-              }}
-            >
-              {weapons.map((w) => {
-                const slotIndex = loadoutIds.indexOf(w.id);
-                const selected = slotIndex !== -1;
-
-                return (
-                  <button
-                    key={w.id}
-                    type="button"
-                    onClick={() => toggleWeapon(w.id)}
-                    style={{
-                      textAlign: "left",
-                      padding: "9px 11px",
-                      borderRadius: 10,
-                      border: selected
-                        ? "1.5px solid #38bdf8"
-                        : "1px solid rgba(148, 163, 184, 0.25)",
-                      background: selected
-                        ? "rgba(56, 189, 248, 0.16)"
-                        : "rgba(2, 6, 23, 0.72)",
-                      color: "#f8fafc",
-                      cursor: "pointer",
-                      transition: "all 0.12s ease",
-                    }}
-                  >
-                    <div
+                {CATEGORIES.map((c) => {
+                  const selected = categoty.id === c.id;
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => setCategory(c)}
                       style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        fontWeight: 800,
-                        fontSize: "0.88rem",
+                        textAlign: "left",
+                        padding: "8px 10px",
+                        borderRadius: 10,
+                        border: selected
+                          ? `1.5px solid ${c.color}`
+                          : "1px solid rgba(148, 163, 184, 0.25)",
+                        background: selected
+                          ? `${c.color}26`
+                          : "rgba(2, 6, 23, 0.72)",
+                        color: "#f8fafc",
+                        cursor: "pointer",
+                        transition: "all 0.12s ease",
                       }}
                     >
-                      <span>{w.name}</span>
-                      {selected && (
-                        <span
-                          style={{
-                            background: "#0284c7",
-                            borderRadius: 999,
-                            padding: "1px 7px",
-                            fontSize: "0.68rem",
-                            fontWeight: 800,
-                          }}
-                        >
-                          #{slotIndex + 1}
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          fontWeight: 800,
+                          fontSize: "0.84rem",
+                        }}
+                      >
+                        <span style={{ color: selected ? c.color : "#f8fafc" }}>
+                          {c.name}
                         </span>
-                      )}
-                    </div>
-                    <div
-                      style={{
-                        marginTop: 3,
-                        fontSize: "0.72rem",
-                        color: "#94a3b8",
-                      }}
-                    >
-                      DMG {w.damage} · Ammo {w.ammo}
-                    </div>
-                  </button>
-                );
-              })}
+                        {selected && (
+                          <span
+                            style={{
+                              width: 8,
+                              height: 8,
+                              borderRadius: "50%",
+                              background: c.color,
+                              boxShadow: `0 0 8px ${c.color}`,
+                            }}
+                          />
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
-          {/* Potion Picker (45s cooldown) */}
-          <div>
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                fontSize: "0.78rem",
-                fontWeight: 700,
-                color: "#cbd5e1",
-                marginBottom: 8,
-              }}
-            >
-              <span>SELECT POTION</span>
-              <span style={{ color: "#94a3b8", fontWeight: 600 }}>
-                45s cooldown · Press Q
-              </span>
-            </div>
-
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(2, 1fr)",
-                gap: 8,
-              }}
-            >
-              {POTIONS.map((p) => {
-                const selected = potionId === p.id;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => setPotionId(p.id)}
-                    style={{
-                      textAlign: "left",
-                      padding: "8px 10px",
-                      borderRadius: 10,
-                      border: selected
-                        ? `1.5px solid ${p.color}`
-                        : "1px solid rgba(148, 163, 184, 0.25)",
-                      background: selected
-                        ? `${p.color}26`
-                        : "rgba(2, 6, 23, 0.72)",
-                      color: "#f8fafc",
-                      cursor: "pointer",
-                      transition: "all 0.12s ease",
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        fontWeight: 800,
-                        fontSize: "0.84rem",
-                      }}
-                    >
-                      <span style={{ color: selected ? p.color : "#f8fafc" }}>
-                        {p.name}
-                      </span>
-                      {selected && (
-                        <span
-                          style={{
-                            width: 8,
-                            height: 8,
-                            borderRadius: "50%",
-                            background: p.color,
-                            boxShadow: `0 0 8px ${p.color}`,
-                          }}
-                        />
-                      )}
-                    </div>
-                    <div
-                      style={{
-                        marginTop: 2,
-                        fontSize: "0.7rem",
-                        color: "#94a3b8",
-                      }}
-                    >
-                      {p.summary}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
 
           {error && (
             <div

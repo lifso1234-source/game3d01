@@ -12,6 +12,7 @@ import {
   SPAWN_POINTS,
   VALID_SHAPES,
   isFiniteVec3,
+  parseValidCategoryId,
   parseValidLoadout,
   parseValidPotionId,
   type LivePlayer,
@@ -102,7 +103,10 @@ export function registerArenaHandlers(
         return;
       }
 
-      const nextHp = Math.min(MAX_PLAYER_HP, player.hp + HEALTH_PACK_HEAL_AMOUNT);
+      const nextHp = Math.min(
+        MAX_PLAYER_HP,
+        player.hp + HEALTH_PACK_HEAL_AMOUNT,
+      );
       player.hp = nextHp;
 
       healthPackRespawnAt.set(packId, now + HEALTH_PACK_RESPAWN_MS);
@@ -166,90 +170,95 @@ export function registerArenaHandlers(
 
   socket.on(
     "player:join",
-    async (payload?: { loadoutIds?: unknown; potionId?: unknown }) => {
-    try {
-      const username: string = socket.data.username;
+    async (payload?: { loadoutIds?: unknown; potionId?: unknown, categoryId: unknown }) => {
+      try {
+        const username: string = socket.data.username;
 
-      let dbRecord = await playerRepo.findOne({ where: { username } });
-      if (!dbRecord) {
-        const randomColor =
-          PLAYER_COLORS[Math.floor(Math.random() * PLAYER_COLORS.length)];
-        dbRecord = playerRepo.create({
-          username,
-          color: randomColor,
-          kills: 0,
-          deaths: 0,
+
+        let dbRecord = await playerRepo.findOne({ where: { username } });
+        if (!dbRecord) {
+          const randomColor =
+            PLAYER_COLORS[Math.floor(Math.random() * PLAYER_COLORS.length)];
+          dbRecord = playerRepo.create({
+            username,
+            color: randomColor,
+            kills: 0,
+            deaths: 0,
+          });
+          dbRecord = await playerRepo.save(dbRecord);
+        }
+
+        const rawLoadout = payload?.loadoutIds ??
+          pendingLoadouts.get(socket.id) ?? [1, 2, 3];
+        pendingLoadouts.delete(socket.id);
+        const loadoutIds = parseValidLoadout(rawLoadout, weaponMap);
+        const potionId = parseValidPotionId(payload?.potionId);
+        const categoryId = parseValidCategoryId(payload?.categoryId);
+
+        const livePlayer: LivePlayer = {
+          socketId: socket.id,
+          dbRecord,
+          position: [0, 2, 0],
+          rotationY: 0,
+          hp: 100,
+          weaponId: loadoutIds[0],
+          loadoutIds,
+          potionId,
+          categoryId: categoryId,
+          maxHp: 0,
+        };
+
+        livePlayers.set(socket.id, livePlayer);
+
+        const [savedProps, allWeapons] = await Promise.all([
+          propRepo.find(),
+          weaponRepo.find({ order: { id: "ASC" } }),
+        ]);
+
+        const now = Date.now();
+        socket.emit("world:init", {
+          self: {
+            socketId: socket.id,
+            username: dbRecord.username,
+            color: dbRecord.color,
+            hp: livePlayer.hp,
+            kills: dbRecord.kills,
+            deaths: dbRecord.deaths,
+            potionId: livePlayer.potionId,
+          },
+          players: Array.from(livePlayers.values()).map((p) => ({
+            socketId: p.socketId,
+            username: p.dbRecord.username,
+            color: p.dbRecord.color,
+            position: p.position,
+            rotationY: p.rotationY,
+            hp: p.hp,
+            weaponId: p.weaponId,
+            potionId: p.potionId,
+            potionRemainingMs: p.potionActiveUntil
+              ? Math.max(0, p.potionActiveUntil - now)
+              : 0,
+          })),
+          props: savedProps,
+          weapons: allWeapons,
         });
-        dbRecord = await playerRepo.save(dbRecord);
-      }
 
-      const rawLoadout = payload?.loadoutIds ??
-        pendingLoadouts.get(socket.id) ?? [1, 2, 3];
-      pendingLoadouts.delete(socket.id);
-      const loadoutIds = parseValidLoadout(rawLoadout, weaponMap);
-      const potionId = parseValidPotionId(payload?.potionId);
-
-      const livePlayer: LivePlayer = {
-        socketId: socket.id,
-        dbRecord,
-        position: [0, 2, 0],
-        rotationY: 0,
-        hp: 100,
-        weaponId: loadoutIds[0],
-        loadoutIds,
-        potionId,
-      };
-
-      livePlayers.set(socket.id, livePlayer);
-
-      const [savedProps, allWeapons] = await Promise.all([
-        propRepo.find(),
-        weaponRepo.find({ order: { id: "ASC" } }),
-      ]);
-
-      const now = Date.now();
-      socket.emit("world:init", {
-        self: {
+        socket.broadcast.emit("player:joined", {
           socketId: socket.id,
           username: dbRecord.username,
           color: dbRecord.color,
+          position: livePlayer.position,
+          rotationY: livePlayer.rotationY,
           hp: livePlayer.hp,
-          kills: dbRecord.kills,
-          deaths: dbRecord.deaths,
+          weaponId: livePlayer.weaponId,
           potionId: livePlayer.potionId,
-        },
-        players: Array.from(livePlayers.values()).map((p) => ({
-          socketId: p.socketId,
-          username: p.dbRecord.username,
-          color: p.dbRecord.color,
-          position: p.position,
-          rotationY: p.rotationY,
-          hp: p.hp,
-          weaponId: p.weaponId,
-          potionId: p.potionId,
-          potionRemainingMs: p.potionActiveUntil
-            ? Math.max(0, p.potionActiveUntil - now)
-            : 0,
-        })),
-        props: savedProps,
-        weapons: allWeapons,
-      });
-
-      socket.broadcast.emit("player:joined", {
-        socketId: socket.id,
-        username: dbRecord.username,
-        color: dbRecord.color,
-        position: livePlayer.position,
-        rotationY: livePlayer.rotationY,
-        hp: livePlayer.hp,
-        weaponId: livePlayer.weaponId,
-        potionId: livePlayer.potionId,
-        potionRemainingMs: 0,
-      });
-    } catch (err) {
-      console.error("player:join error:", err);
-    }
-  });
+          potionRemainingMs: 0,
+        });
+      } catch (err) {
+        console.error("player:join error:", err);
+      }
+    },
+  );
 
   socket.on("player:loadout", (ids: unknown) => {
     const validLoadout = parseValidLoadout(ids, weaponMap);
@@ -438,7 +447,9 @@ export function registerArenaHandlers(
     const baseDamage = weapon ? weapon.damage : 20;
     const hasDamageBoost =
       attacker.potionId === "damage" &&
-      Boolean(attacker.potionActiveUntil && Date.now() < attacker.potionActiveUntil);
+      Boolean(
+        attacker.potionActiveUntil && Date.now() < attacker.potionActiveUntil,
+      );
     const damage = hasDamageBoost
       ? Math.round(baseDamage * (POTION_CONFIGS.damage.multiplier ?? 1.35))
       : baseDamage;

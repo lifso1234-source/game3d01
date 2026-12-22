@@ -1,28 +1,26 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
-import { DEFAULT_WEAPONS, type WeaponConfig } from '../types/weapon';
-import { isValidPotionId, type PotionId } from '../types/potion';
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { DEFAULT_WEAPONS, type WeaponConfig } from "../types/weapon";
+import { isValidPotionId, type PotionId } from "../types/potion";
 import type {
   RemoteMotionTarget,
   RemotePlayerData,
-} from '../entities/RemotePlayer';
-import type { ProjectileSpawn } from './useWeaponFire';
-import type { useSpawnedObjects } from './useSpawnedObjects';
+} from "../entities/RemotePlayer";
+import type { ProjectileSpawn } from "./useWeaponFire";
+import type { useSpawnedObjects } from "./useSpawnedObjects";
 import {
   socket,
   connectSocketWithToken,
   logoutPlayer,
   type AuthUser,
-} from '../network/socket';
+} from "../network/socket";
+import {
+  type CategoryId,
+  CATEGORIES,
+} from "../types/category";
 
 type SpawnedObjectsHook = ReturnType<typeof useSpawnedObjects>;
-type SpawnedProp = Parameters<SpawnedObjectsHook['appendRemoteObject']>[0];
-type PropShape = SpawnedProp['shape'];
+type SpawnedProp = Parameters<SpawnedObjectsHook["appendRemoteObject"]>[0];
+type PropShape = SpawnedProp["shape"];
 
 export interface BulletData {
   id: number;
@@ -59,26 +57,22 @@ interface DbPropPayload {
 }
 
 interface UseArenaSocketParams {
-  appendRemoteObject: SpawnedObjectsHook['appendRemoteObject'];
-  removeObject: SpawnedObjectsHook['removeObject'];
-  replaceAllObjects: SpawnedObjectsHook['replaceAllObjects'];
+  appendRemoteObject: SpawnedObjectsHook["appendRemoteObject"];
+  removeObject: SpawnedObjectsHook["removeObject"];
+  replaceAllObjects: SpawnedObjectsHook["replaceAllObjects"];
   remoteUpdatesRef: { current: Map<string, SyncedTransform> };
 }
 
-function calcShapeMass(
-  shape: string,
-  size: number,
-  density: number
-): number {
+function calcShapeMass(shape: string, size: number, density: number): number {
   const s = shape.toLowerCase();
   const volume =
-    s === 'wall'
+    s === "wall"
       ? size * (size * 0.8) * (size * 0.3)
-      : s === 'bridge'
+      : s === "bridge"
         ? size * 1.4 * 0.5 * (size * 2.4)
-        : s === 'ramp'
+        : s === "ramp"
           ? size * size * size * 0.5
-          : s === 'tetrapod'
+          : s === "tetrapod"
             ? size * size * size * 0.65
             : size * size * size;
   return Number((volume * density).toFixed(2));
@@ -91,7 +85,7 @@ const INITIAL_AMMO: Record<number, number> = DEFAULT_WEAPONS.reduce(
     acc[w.id] = w.ammo;
     return acc;
   },
-  {} as Record<number, number>
+  {} as Record<number, number>,
 );
 
 export function useArenaSocket({
@@ -118,7 +112,7 @@ export function useArenaSocket({
   const [loadoutIds, setLoadoutIds] = useState<number[]>(() => {
     try {
       const saved = JSON.parse(
-        localStorage.getItem('pixele_loadout') || 'null'
+        localStorage.getItem("pixele_loadout") || "null",
       );
       if (Array.isArray(saved) && saved.length === 3) return saved;
     } catch {
@@ -128,13 +122,52 @@ export function useArenaSocket({
   });
   const [potionId, setPotionId] = useState<PotionId>(() => {
     try {
-      const saved = localStorage.getItem('pixele_potion');
+      const saved = localStorage.getItem("pixele_potion");
       if (isValidPotionId(saved)) return saved;
     } catch {
       // Ignore malformed localStorage potion
     }
-    return 'speed';
+    return "speed";
   });
+
+  const [categoryId] = useState<CategoryId>(() => {
+    const validCategoryIds = new Set<string>(
+      CATEGORIES.map((category) => category.id),
+    );
+
+    try {
+      const savedCategory = localStorage.getItem("pixele_category");
+      if (!savedCategory) return "tank";
+
+      try {
+        const parsedCategory: unknown = JSON.parse(savedCategory);
+        if (
+          typeof parsedCategory === "string" &&
+          validCategoryIds.has(parsedCategory)
+        ) {
+          return parsedCategory as CategoryId;
+        }
+        if (
+          typeof parsedCategory === "object" &&
+          parsedCategory !== null &&
+          "id" in parsedCategory &&
+          typeof (parsedCategory as { id: unknown }).id === "string" &&
+          validCategoryIds.has((parsedCategory as { id: string }).id)
+        ) {
+          return (parsedCategory as { id: string }).id as CategoryId;
+        }
+      } catch {
+        const trimmedCategory = savedCategory.trim();
+        if (validCategoryIds.has(trimmedCategory)) {
+          return trimmedCategory as CategoryId;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return "tank";
+  });
+
   const [potionState, setPotionState] = useState<{
     activeUntil: number;
     cooldownUntil: number;
@@ -147,7 +180,7 @@ export function useArenaSocket({
     activePotionRef.current.id = potionId;
   }, [potionId]);
   const [activeWeaponId, setActiveWeaponId] = useState<number>(
-    () => loadoutIds[0] ?? 1
+    () => loadoutIds[0] ?? 1,
   );
 
   const ammoRef = useRef<Record<number, number>>({ ...INITIAL_AMMO });
@@ -175,7 +208,9 @@ export function useArenaSocket({
     }
     isReloadingRef.current = false;
     setReloadState((prev) =>
-      prev.until !== 0 ? { weaponId: 0, until: 0, duration: RELOAD_DURATION_MS } : prev
+      prev.until !== 0
+        ? { weaponId: 0, until: 0, duration: RELOAD_DURATION_MS }
+        : prev,
     );
   }, []);
 
@@ -193,19 +228,19 @@ export function useArenaSocket({
       equippedWeapons.find((w) => w.id === activeWeaponId) ??
       equippedWeapons[0] ??
       weapons[0],
-    [equippedWeapons, activeWeaponId, weapons]
+    [equippedWeapons, activeWeaponId, weapons],
   );
 
   const handleSelectWeapon = useCallback((weaponId: number) => {
     if (isReloadingRef.current) return;
     setActiveWeaponId(weaponId);
-    socket.emit('player:weapon', weaponId);
+    socket.emit("player:weapon", weaponId);
   }, []);
 
   const handleUsePotion = useCallback(() => {
     const now = performance.now();
     if (now < potionState.cooldownUntil) return;
-    socket.emit('player:usePotion');
+    socket.emit("player:usePotion");
   }, [potionState.cooldownUntil]);
 
   const handleConsumeAmmo = useCallback(() => {
@@ -260,25 +295,25 @@ export function useArenaSocket({
   }, [activeWeapon.id, activeWeapon.ammo]);
 
   useEffect(() => {
-    const token = localStorage.getItem('pixele_token');
+    const token = localStorage.getItem("pixele_token");
     if (!authUser || !token) return;
 
     const onConnect = () => {
-      socket.emit('player:join', { loadoutIds, potionId });
-      socket.emit('player:loadout', loadoutIds);
-      socket.emit('player:weapon', loadoutIds[0]);
-      socket.emit('player:potion', potionId);
+      socket.emit("player:join", { loadoutIds, potionId, categoryId });
+      socket.emit("player:loadout", loadoutIds);
+      socket.emit("player:weapon", loadoutIds[0]);
+      socket.emit("player:potion", potionId);
     };
 
     const onConnectError = (err: Error) => {
-      if (err.message.includes('Unauthorized')) {
+      if (err.message.includes("Unauthorized")) {
         logoutPlayer();
         setAuthUser(null);
       }
     };
 
-    socket.on('connect', onConnect);
-    socket.on('connect_error', onConnectError);
+    socket.on("connect", onConnect);
+    socket.on("connect_error", onConnectError);
 
     if (socket.connected) {
       onConnect();
@@ -287,15 +322,15 @@ export function useArenaSocket({
     }
 
     return () => {
-      socket.off('connect', onConnect);
-      socket.off('connect_error', onConnectError);
+      socket.off("connect", onConnect);
+      socket.off("connect_error", onConnectError);
     };
   }, [authUser, loadoutIds, potionId]);
 
   useEffect(() => {
     const mapDbProp = (pr: DbPropPayload): SpawnedProp => ({
       id: pr.id,
-      ownerId: pr.ownerId ?? 'server',
+      ownerId: pr.ownerId ?? "server",
       shape: pr.shape,
       position: [pr.posX, pr.posY, pr.posZ],
       rotationY: pr.rotationY ?? 0,
@@ -349,7 +384,7 @@ export function useArenaSocket({
           const hp = p.hp ?? 100;
           map[p.socketId] = {
             id: p.socketId,
-            username: p.username ?? 'Player',
+            username: p.username ?? "Player",
             position: p.position,
             rotationY: p.rotationY,
             color: p.color,
@@ -402,7 +437,7 @@ export function useArenaSocket({
         ...prev,
         [p.socketId]: {
           id: p.socketId,
-          username: p.username ?? 'Player',
+          username: p.username ?? "Player",
           position: p.position,
           rotationY: p.rotationY,
           color: p.color,
@@ -443,7 +478,7 @@ export function useArenaSocket({
       setRemotePlayers((prev) =>
         prev[socketId]
           ? { ...prev, [socketId]: { ...prev[socketId], weaponId } }
-          : prev
+          : prev,
       );
     };
 
@@ -488,13 +523,7 @@ export function useArenaSocket({
       }
     };
 
-    const onPlayerHp = ({
-      socketId,
-      hp,
-    }: {
-      socketId: string;
-      hp: number;
-    }) => {
+    const onPlayerHp = ({ socketId, hp }: { socketId: string; hp: number }) => {
       if (socketId !== socket.id) {
         const target = remoteTargetsRef.current[socketId];
         if (target) {
@@ -596,10 +625,11 @@ export function useArenaSocket({
       }));
     };
 
-const onPropAdded = (pr: DbPropPayload) => appendRemoteObject(mapDbProp(pr));
+    const onPropAdded = (pr: DbPropPayload) =>
+      appendRemoteObject(mapDbProp(pr));
     const onPropRemoved = (id: string) => {
       removeObject(id);
-      const localPrefix = socket.id ? `${socket.id.slice(0, 8)}_` : '';
+      const localPrefix = socket.id ? `${socket.id.slice(0, 8)}_` : "";
       if (localPrefix && id.startsWith(localPrefix)) {
         removeObject(id.slice(localPrefix.length));
       }
@@ -615,40 +645,40 @@ const onPropAdded = (pr: DbPropPayload) => appendRemoteObject(mapDbProp(pr));
       });
     };
 
-    socket.on('world:init', onWorldInit);
-    socket.on('player:joined', onPlayerJoined);
-    socket.on('player:moved', onPlayerMoved);
-    socket.on('player:weaponChanged', onWeaponChanged);
-    socket.on('player:shot', onPlayerShot);
-    socket.on('player:laser', onPlayerLaser);
-    socket.on('world:objectsSynced', onObjectsSynced);
-    socket.on('player:hp', onPlayerHp);
-    socket.on('player:killed', onPlayerKilled);
-    socket.on('player:potionActivated', onPotionActivated);
-    socket.on('player:potionEnded', onPotionEnded);
-    socket.on('player:potionDenied', onPotionDenied);
-    socket.on('prop:added', onPropAdded);
-    socket.on('prop:removed', onPropRemoved);
-    socket.on('prop:cleared', onPropCleared);
-    socket.on('player:left', onPlayerLeft);
+    socket.on("world:init", onWorldInit);
+    socket.on("player:joined", onPlayerJoined);
+    socket.on("player:moved", onPlayerMoved);
+    socket.on("player:weaponChanged", onWeaponChanged);
+    socket.on("player:shot", onPlayerShot);
+    socket.on("player:laser", onPlayerLaser);
+    socket.on("world:objectsSynced", onObjectsSynced);
+    socket.on("player:hp", onPlayerHp);
+    socket.on("player:killed", onPlayerKilled);
+    socket.on("player:potionActivated", onPotionActivated);
+    socket.on("player:potionEnded", onPotionEnded);
+    socket.on("player:potionDenied", onPotionDenied);
+    socket.on("prop:added", onPropAdded);
+    socket.on("prop:removed", onPropRemoved);
+    socket.on("prop:cleared", onPropCleared);
+    socket.on("player:left", onPlayerLeft);
 
     return () => {
-      socket.off('world:init', onWorldInit);
-      socket.off('player:joined', onPlayerJoined);
-      socket.off('player:moved', onPlayerMoved);
-      socket.off('player:weaponChanged', onWeaponChanged);
-      socket.off('player:shot', onPlayerShot);
-      socket.off('player:laser', onPlayerLaser);
-      socket.off('world:objectsSynced', onObjectsSynced);
-      socket.off('player:hp', onPlayerHp);
-      socket.off('player:killed', onPlayerKilled);
-      socket.off('player:potionActivated', onPotionActivated);
-      socket.off('player:potionEnded', onPotionEnded);
-      socket.off('player:potionDenied', onPotionDenied);
-      socket.off('prop:added', onPropAdded);
-      socket.off('prop:removed', onPropRemoved);
-      socket.off('prop:cleared', onPropCleared);
-      socket.off('player:left', onPlayerLeft);
+      socket.off("world:init", onWorldInit);
+      socket.off("player:joined", onPlayerJoined);
+      socket.off("player:moved", onPlayerMoved);
+      socket.off("player:weaponChanged", onWeaponChanged);
+      socket.off("player:shot", onPlayerShot);
+      socket.off("player:laser", onPlayerLaser);
+      socket.off("world:objectsSynced", onObjectsSynced);
+      socket.off("player:hp", onPlayerHp);
+      socket.off("player:killed", onPlayerKilled);
+      socket.off("player:potionActivated", onPotionActivated);
+      socket.off("player:potionEnded", onPotionEnded);
+      socket.off("player:potionDenied", onPotionDenied);
+      socket.off("prop:added", onPropAdded);
+      socket.off("prop:removed", onPropRemoved);
+      socket.off("prop:cleared", onPropCleared);
+      socket.off("player:left", onPlayerLeft);
     };
   }, [
     appendRemoteObject,
@@ -660,7 +690,7 @@ const onPropAdded = (pr: DbPropPayload) => appendRemoteObject(mapDbProp(pr));
 
   const handleShoot = useCallback(
     (weaponId: number, projectiles: ProjectileSpawn[], cooldownMs: number) => {
-      const ownerId = socket.id ?? 'local';
+      const ownerId = socket.id ?? "local";
       setCooldownState({
         until: performance.now() + cooldownMs,
         duration: cooldownMs,
@@ -677,10 +707,10 @@ const onPropAdded = (pr: DbPropPayload) => appendRemoteObject(mapDbProp(pr));
             velocity: proj.velocity,
           })),
         ]);
-        socket.emit('player:shoot', { weaponId, projectiles });
+        socket.emit("player:shoot", { weaponId, projectiles });
       }
     },
-    []
+    [],
   );
 
   const handleLaserFire = useCallback(
@@ -695,9 +725,9 @@ const onPropAdded = (pr: DbPropPayload) => appendRemoteObject(mapDbProp(pr));
         ...prev.slice(-19),
         { id: nextEffectIdRef.current++, start, end },
       ]);
-      socket.emit('player:laser', { start, end });
+      socket.emit("player:laser", { start, end });
     },
-    []
+    [],
   );
 
   const handleExpire = useCallback((id: number) => {
@@ -709,7 +739,12 @@ const onPropAdded = (pr: DbPropPayload) => appendRemoteObject(mapDbProp(pr));
   }, []);
 
   const handleAuthenticated = useCallback(
-    (_token: string, user: AuthUser, chosenIds: number[], chosenPotion: PotionId) => {
+    (
+      _token: string,
+      user: AuthUser,
+      chosenIds: number[],
+      chosenPotion: PotionId,
+    ) => {
       setLoadoutIds(chosenIds);
       setActiveWeaponId(chosenIds[0]);
       setPotionId(chosenPotion);
@@ -722,7 +757,7 @@ const onPropAdded = (pr: DbPropPayload) => appendRemoteObject(mapDbProp(pr));
       }));
       setAuthUser(user);
     },
-    []
+    [],
   );
 
   const handleLogout = useCallback(() => {
